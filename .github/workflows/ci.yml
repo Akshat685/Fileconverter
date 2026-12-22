@@ -62,6 +62,8 @@ jobs:
         working-directory: backend
       - run: npm run build
         working-directory: frontend
+        env:
+          VITE_API_URL: http://127.0.0.1:5000
       - name: Install Playwright Chromium
         run: npx --yes playwright install --with-deps chromium
       - name: Run Playwright smoke tests

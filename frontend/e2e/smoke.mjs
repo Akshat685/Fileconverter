@@ -136,7 +136,12 @@ try {
       { name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('Hello E2E TXT to PDF') },
     ]);
     await page.keyboard.press('Control+Enter');
-    await page.getByRole('button', { name: /Download/i }).waitFor({ state: 'visible', timeout: 10000 });
+    try {
+      await page.getByRole('button', { name: /Download/i }).waitFor({ state: 'visible', timeout: 10000 });
+    } catch (err) {
+      const alertText = await page.getByRole('alert').textContent().catch(() => null);
+      throw new Error(`${err.message}${alertText ? ` | Alert shown: ${alertText.trim()}` : ''}`);
+    }
     await page.getByRole('button', { name: /Clear queue/i }).click();
     await page.getByRole('button', { name: /Confirm/i }).click();
     await page.getByText('Queue (1/5)').waitFor({ state: 'detached', timeout: 2000 });
