@@ -12,7 +12,7 @@ export default function ConverterPage() {
   const meta = getConverterHeadingMeta(slug);
 
   return (
-    <Layout pageTitle={meta.title}>
+    <Layout pageTitle={meta.title} description={meta.subtitle}>
       <Heading slug={slug} />
       <Dropbox defaultTargetHint={meta.targetExt} />
       <Features />

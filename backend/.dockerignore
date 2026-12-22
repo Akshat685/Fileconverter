@@ -1,7 +1,0 @@
-node_modules
-uploads
-converted
-.env
-.env.*
-*.log
-.git

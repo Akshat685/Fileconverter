@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://fileconverter-6uso.vercel.app/</loc><priority>1.0</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/aboutpage</loc><priority>0.6</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/blogpage</loc><priority>0.7</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/contactpage</loc><priority>0.5</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/privacy</loc><priority>0.4</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/image</loc><priority>0.9</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/document</loc><priority>0.9</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/audio</loc><priority>0.9</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/video</loc><priority>0.9</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/archive</loc><priority>0.8</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/compressor</loc><priority>0.9</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/png-to-jpg</loc><priority>0.8</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/jpg-to-png</loc><priority>0.8</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/png-to-webp</loc><priority>0.8</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/webp-to-jpg</loc><priority>0.8</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/svg-to-jpg</loc><priority>0.8</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/jpg-to-pdf</loc><priority>0.8</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/png-to-pdf</loc><priority>0.8</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/gif-to-pdf</loc><priority>0.7</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/pdf-to-docx</loc><priority>0.8</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/pdf-to-txt</loc><priority>0.8</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/pdf-to-rtf</loc><priority>0.7</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/pdf-to-odt</loc><priority>0.7</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/pdf-to-png</loc><priority>0.8</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/pdf-to-jpg</loc><priority>0.8</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/txt-to-pdf</loc><priority>0.8</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/mp3-to-wav</loc><priority>0.8</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/mp3-to-flac</loc><priority>0.8</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/mp3-to-ogg</loc><priority>0.7</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/wav-to-flac</loc><priority>0.7</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/mp4-to-avi</loc><priority>0.8</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/mp4-to-flv</loc><priority>0.7</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/7z-to-zip</loc><priority>0.7</priority></url>
+  <url><loc>https://fileconverter-6uso.vercel.app/converter/zip-to-7z</loc><priority>0.7</priority></url>
+</urlset>

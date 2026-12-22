@@ -39,6 +39,7 @@ export interface FileItem {
   selectedFormat: string;
   selectedQuality?: number;
   showMenu: boolean;
+  previewUrl?: string;
 }
 
 export interface ConvertedFile {
@@ -49,6 +50,7 @@ export interface ConvertedFile {
   size?: number;
   loading: boolean;
   converting: boolean;
+  viaClient?: boolean;
   error?: string;
 }
 

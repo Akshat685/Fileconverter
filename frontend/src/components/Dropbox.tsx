@@ -36,6 +36,7 @@ import {
   getSectionSubKeys,
 } from "../data/formats";
 import { ensureDropboxSdk, ensureGooglePickerSdk, getGoogleWindow } from "../lib/cloudPickers";
+import { canConvertClientSide, convertImageInBrowser } from "../lib/clientImageConvert";
 import { MOTION_DURATION, MOTION_EASE } from "../lib/motion";
 import { cn } from "../lib/cn";
 import type {
@@ -126,7 +127,9 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const queueContainerRef = useRef<HTMLDivElement>(null);
   const convertedUrlsRef = useRef<Set<string>>(new Set());
+  const previewUrlsRef = useRef<Set<string>>(new Set());
   const xhrRef = useRef<XMLHttpRequest | null>(null);
+  const handleConvertRef = useRef<() => void>(() => {});
 
   const [selectedFiles, setSelectedFiles] = useState<FileItem[]>([]);
   const [convertedFiles, setConvertedFiles] = useState<ConvertedFile[]>([]);
@@ -142,11 +145,14 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
 
   // Revoke any object URLs and abort pending upload on unmount to avoid leaks
   useEffect(() => {
-    const urls = convertedUrlsRef.current;
+    const convertedUrls = convertedUrlsRef.current;
+    const previewUrls = previewUrlsRef.current;
     return () => {
       xhrRef.current?.abort();
-      urls.forEach((url) => URL.revokeObjectURL(url));
-      urls.clear();
+      convertedUrls.forEach((url) => URL.revokeObjectURL(url));
+      convertedUrls.clear();
+      previewUrls.forEach((url) => URL.revokeObjectURL(url));
+      previewUrls.clear();
     };
   }, []);
 
@@ -209,6 +215,11 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
           const ext = file.name.split(".").pop()?.toLowerCase() || "";
           const section = getFormatSection(ext);
           const prefill = tryMatchDefaultFormat(section, defaultTargetHint);
+          let previewUrl: string | undefined;
+          if (file.type.startsWith("image/") && typeof URL.createObjectURL === "function") {
+            previewUrl = URL.createObjectURL(file);
+            previewUrlsRef.current.add(previewUrl);
+          }
           return {
             id: `${file.name}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
             file,
@@ -218,6 +229,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
             selectedSubSection: prefill.selectedSubSection,
             selectedFormat: prefill.selectedFormat,
             showMenu: false,
+            previewUrl,
           };
         });
 
@@ -469,8 +481,39 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
     );
   };
 
+  const applyFormatToAll = (encoded: string) => {
+    if (!encoded) return;
+    const [subSection, fmt] = encoded.split(":");
+    setCompressErrors({});
+    setErrorMessage(null);
+    setSelectedFiles((prev) =>
+      prev.map((item) => {
+        if (subSection === "compressor") {
+          const ext = item.file.name.split(".").pop()?.toLowerCase() || "";
+          if (!COMPRESSIBLE_FORMATS.includes(ext as (typeof COMPRESSIBLE_FORMATS)[number])) {
+            return item;
+          }
+        }
+        return {
+          ...item,
+          selectedSubSection: subSection,
+          selectedFormat: encoded,
+          selectedQuality: subSection === "compressor" ? QUALITY_MAP[fmt] || 80 : undefined,
+          showMenu: false,
+        };
+      })
+    );
+  };
+
   const removeFile = (id: string) => {
-    setSelectedFiles((prev) => prev.filter((item) => item.id !== id));
+    setSelectedFiles((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+        previewUrlsRef.current.delete(target.previewUrl);
+      }
+      return prev.filter((item) => item.id !== id);
+    });
     setConvertedFiles((prev) => {
       const removed = prev.filter((item) => item.originalId === id);
       revokeConvertedUrls(removed);
@@ -485,6 +528,8 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
   };
 
   const clearQueue = () => {
+    previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    previewUrlsRef.current.clear();
     revokeConvertedUrls(convertedFiles);
     setSelectedFiles([]);
     setConvertedFiles([]);
@@ -494,12 +539,38 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
     setStatusAnnouncement("Queue cleared.");
   };
 
+  // Clipboard paste (Ctrl/Cmd + V) for screenshots/files
+  useEffect(() => {
+    const handlePaste = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const files = Array.from(event.clipboardData?.files || []);
+      if (files.length === 0) return;
+      event.preventDefault();
+      appendFiles(
+        files.map((file, idx) => {
+          const ext = file.name?.split(".").pop() || (file.type.split("/")[1] || "png");
+          const normalized = file.name && file.name !== "image.png"
+            ? file
+            : new File([file], `pasted-${Date.now()}-${idx + 1}.${ext}`, { type: file.type });
+          return { file: normalized, source: "local" as const };
+        })
+      );
+    };
+    window.addEventListener("paste", handlePaste);
+    return () => window.removeEventListener("paste", handlePaste);
+  }, [appendFiles]);
+
   const handleConvert = async () => {
     if (isConverting) return;
-    if (!API_URL) {
-      setErrorMessage("Conversion server URL is not configured (missing VITE_API_URL).");
-      return;
-    }
     if (selectedFiles.length === 0) {
       setErrorMessage("Add at least one file before converting.");
       return;
@@ -528,17 +599,20 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
       return;
     }
 
-    let formats: Array<{
+    type PreparedTask = {
+      item: FileItem;
       name: string;
       target: string;
       type: string;
       subSection: string;
       id: string;
       quality?: number;
-    }>;
+      useClient: boolean;
+    };
 
+    let tasks: PreparedTask[];
     try {
-      formats = selectedFiles.map((item) => {
+      tasks = selectedFiles.map((item) => {
         const [subSection, targetLabel] = item.selectedFormat.split(":");
         const ext = item.file.name.split(".").pop()?.toLowerCase() || "";
         const isCompressor = subSection === "compressor";
@@ -553,13 +627,16 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
           throw new Error(`Select a compression quality preset for "${item.file.name}".`);
         }
 
+        const target = isCompressor ? ext : targetLabel?.toLowerCase() || "";
         return {
+          item,
           name: item.file.name,
-          target: isCompressor ? ext : targetLabel?.toLowerCase() || "",
+          target,
           type: isCompressor ? "compressor" : item.section,
           subSection,
           id: item.id,
           quality: isCompressor ? item.selectedQuality : undefined,
+          useClient: canConvertClientSide(ext, target, isCompressor),
         };
       });
     } catch (err) {
@@ -567,97 +644,160 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
       return;
     }
 
-    const formData = new FormData();
-    selectedFiles.forEach((item) => formData.append("files", item.file));
-    formData.append("formats", JSON.stringify(formats));
+    const clientTasks = tasks.filter((t) => t.useClient);
+    const serverTasks = tasks.filter((t) => !t.useClient);
+
+    if (serverTasks.length > 0 && !API_URL) {
+      setErrorMessage("Conversion server URL is not configured (missing VITE_API_URL).");
+      return;
+    }
 
     revokeConvertedUrls(convertedFiles);
     setConvertedFiles(
-      formats.map((format) => ({
-        originalId: format.id,
-        name: format.name,
+      tasks.map((task) => ({
+        originalId: task.id,
+        name: task.name,
         url: "",
         loading: false,
         converting: true,
       }))
     );
     setIsConverting(true);
-    setUploadProgress(0);
+    setUploadProgress(serverTasks.length > 0 ? 0 : null);
     setErrorMessage(null);
-    setStatusAnnouncement(`Converting ${formats.length} file${formats.length > 1 ? "s" : ""}...`);
+    setStatusAnnouncement(`Converting ${tasks.length} file${tasks.length > 1 ? "s" : ""}...`);
+
+    const completedMap = new Map<string, ConvertedFile>();
+    const errors: string[] = [];
 
     try {
-      const responseText = await new Promise<string>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhrRef.current = xhr;
-        xhr.open("POST", `${API_URL}/api/convert`);
-        xhr.timeout = CONVERSION_TIMEOUT_MS;
-
-        xhr.upload.onprogress = (event) => {
-          if (event.lengthComputable) {
-            const pct = Math.min(100, Math.round((event.loaded / event.total) * 100));
-            setUploadProgress(pct);
-          }
-        };
-
-        xhr.onload = () => {
-          if (xhr.status >= 200 && xhr.status < 300) {
-            resolve(xhr.responseText);
-          } else {
-            let serverMsg = `Conversion failed with status ${xhr.status}.`;
-            try {
-              const errorData = JSON.parse(xhr.responseText) as { error?: string };
-              if (errorData.error) serverMsg = errorData.error;
-            } catch {
-              // Keep status message
-            }
-            reject(new Error(serverMsg));
-          }
-        };
-
-        xhr.onerror = () => reject(new Error("Failed to fetch"));
-        xhr.ontimeout = () => reject(new Error("timeout"));
-        xhr.onabort = () => reject(new Error("cancelled"));
-        xhr.send(formData);
-      });
-
-      xhrRef.current = null;
-      setUploadProgress(100);
-
-      const data = JSON.parse(responseText) as { files: Array<{ name: string; path: string }> };
-
-      const results = await Promise.all(
-        data.files.map(async (file, index): Promise<ConvertedFile | null> => {
+      // 1. Instant browser-side image conversion / compression
+      await Promise.all(
+        clientTasks.map(async (task) => {
           try {
-            const fileRes = await fetch(`${API_URL}${file.path}`);
-            if (!fileRes.ok) throw new Error(`Download fetch failed (${fileRes.status})`);
-            const blob = await fileRes.blob();
+            const { blob, outputName } = await convertImageInBrowser(
+              task.item.file,
+              task.target,
+              task.quality
+            );
             const url = URL.createObjectURL(blob);
             convertedUrlsRef.current.add(url);
-            return {
-              originalId: formats[index].id,
-              name: file.name,
+            completedMap.set(task.id, {
+              originalId: task.id,
+              name: outputName,
               url,
               blob,
               size: blob.size,
               loading: false,
               converting: false,
-            };
-          } catch {
-            return null;
+              viaClient: true,
+            });
+          } catch (err) {
+            errors.push(
+              err instanceof Error ? err.message : `Failed to convert "${task.name}" in browser.`
+            );
           }
         })
       );
 
-      const validConverted = results.filter((entry): entry is ConvertedFile => entry !== null);
+      // 2. Server-side pipeline for remaining formats
+      if (serverTasks.length > 0) {
+        const formData = new FormData();
+        serverTasks.forEach((task) => formData.append("files", task.item.file));
+        formData.append(
+          "formats",
+          JSON.stringify(
+            serverTasks.map((t) => ({
+              name: t.name,
+              target: t.target,
+              type: t.type,
+              subSection: t.subSection,
+              id: t.id,
+              quality: t.quality,
+            }))
+          )
+        );
+
+        const responseText = await new Promise<string>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhrRef.current = xhr;
+          xhr.open("POST", `${API_URL}/api/convert`);
+          xhr.timeout = CONVERSION_TIMEOUT_MS;
+
+          xhr.upload.onprogress = (event) => {
+            if (event.lengthComputable) {
+              const pct = Math.min(100, Math.round((event.loaded / event.total) * 100));
+              setUploadProgress(pct);
+            }
+          };
+
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              resolve(xhr.responseText);
+            } else {
+              let serverMsg = `Conversion failed with status ${xhr.status}.`;
+              try {
+                const errorData = JSON.parse(xhr.responseText) as { error?: string };
+                if (errorData.error) serverMsg = errorData.error;
+              } catch {
+                // Keep status message
+              }
+              reject(new Error(serverMsg));
+            }
+          };
+
+          xhr.onerror = () => reject(new Error("Failed to fetch"));
+          xhr.ontimeout = () => reject(new Error("timeout"));
+          xhr.onabort = () => reject(new Error("cancelled"));
+          xhr.send(formData);
+        });
+
+        xhrRef.current = null;
+        setUploadProgress(100);
+
+        const data = JSON.parse(responseText) as { files: Array<{ name: string; path: string }> };
+
+        await Promise.all(
+          data.files.map(async (file, index) => {
+            try {
+              const fileRes = await fetch(`${API_URL}${file.path}`);
+              if (!fileRes.ok) throw new Error(`Download fetch failed (${fileRes.status})`);
+              const blob = await fileRes.blob();
+              const url = URL.createObjectURL(blob);
+              convertedUrlsRef.current.add(url);
+              const originalId = serverTasks[index].id;
+              completedMap.set(originalId, {
+                originalId,
+                name: file.name,
+                url,
+                blob,
+                size: blob.size,
+                loading: false,
+                converting: false,
+                viaClient: false,
+              });
+            } catch {
+              errors.push(`Failed to download converted file "${file.name}".`);
+            }
+          })
+        );
+      }
+
+      const validConverted = tasks
+        .map((t) => completedMap.get(t.id))
+        .filter((entry): entry is ConvertedFile => Boolean(entry));
       setConvertedFiles(validConverted);
 
       if (validConverted.length === 0) {
-        setErrorMessage("No files finished converting. Check your file formats and try again.");
+        setErrorMessage(
+          errors[0] || "No files finished converting. Check your file formats and try again."
+        );
         setStatusAnnouncement("Conversion failed.");
-      } else if (results.some((entry) => entry === null)) {
-        setErrorMessage("Some files could not be retrieved. Retry the remaining items.");
-        setStatusAnnouncement(`${validConverted.length} of ${formats.length} files converted.`);
+      } else if (errors.length > 0 || validConverted.length < tasks.length) {
+        setErrorMessage(
+          errors[0] || "Some files could not be converted. Retry the remaining items."
+        );
+        setStatusAnnouncement(`${validConverted.length} of ${tasks.length} files converted.`);
       } else {
         setStatusAnnouncement(`All ${validConverted.length} files ready to download.`);
       }
@@ -676,7 +816,14 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
         );
         setStatusAnnouncement("Conversion encountered an error.");
       }
-      setConvertedFiles((prev) => prev.map((file) => ({ ...file, converting: false })));
+      setConvertedFiles((prev) =>
+        [
+          ...completedMap.values(),
+          ...prev
+            .filter((f) => !completedMap.has(f.originalId))
+            .map((file) => ({ ...file, converting: false })),
+        ]
+      );
     } finally {
       xhrRef.current = null;
       setUploadProgress(null);
@@ -770,6 +917,49 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
       return true;
     });
 
+  // Keyboard shortcut: Ctrl/Cmd + Enter to convert when queue is ready
+  handleConvertRef.current = () => {
+    if (readyToConvert) {
+      void handleConvert();
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+        event.preventDefault();
+        handleConvertRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const firstSection = selectedFiles[0]?.section;
+  const sharedBatchSection =
+    selectedFiles.length >= 2 &&
+    firstSection &&
+    firstSection !== "ebook" &&
+    selectedFiles.every((item) => {
+      if (item.section !== firstSection) return false;
+      if (item.section === "document") {
+        const ext = item.file.name.split(".").pop()?.toLowerCase() || "";
+        return SUPPORTED_DOCUMENT_INPUTS.includes(ext as (typeof SUPPORTED_DOCUMENT_INPUTS)[number]);
+      }
+      return true;
+    })
+      ? firstSection
+      : null;
+
+  const batchOptions = sharedBatchSection
+    ? getSectionSubKeys(sharedBatchSection).flatMap((sub) =>
+        getCurrentFormatOptions(sharedBatchSection, sub).map((fmt) => ({
+          value: `${sub}:${fmt}`,
+          label: sub === "compressor" ? `Compress · ${fmt}` : fmt,
+        }))
+      )
+    : [];
+
   return (
     <section className="mx-auto max-w-6xl px-4 pb-12 sm:px-6 lg:px-8" aria-label="File conversion workbench">
       <div className="sr-only" aria-live="polite" aria-atomic="true">
@@ -859,6 +1049,8 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
             <span>Max {MAX_FILE_SIZE_MB} MB / file</span>
             <span aria-hidden="true">·</span>
             <span>Up to {MAX_FILES} files per batch</span>
+            <span aria-hidden="true" className="hidden sm:inline">·</span>
+            <span className="hidden sm:inline">Paste with Ctrl/Cmd + V</span>
             {defaultTargetHint && (
               <>
                 <span aria-hidden="true">·</span>
@@ -907,9 +1099,35 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                 className="mt-6"
               >
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-1">
-                  <span className="font-mono text-[11px] font-medium uppercase tracking-wider text-ink-muted">
-                    Queue ({selectedFiles.length}/{MAX_FILES})
-                  </span>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="font-mono text-[11px] font-medium uppercase tracking-wider text-ink-muted">
+                      Queue ({selectedFiles.length}/{MAX_FILES})
+                    </span>
+
+                    {sharedBatchSection && batchOptions.length > 0 && !isConverting && (
+                      <label className="inline-flex items-center gap-2 text-xs text-ink-muted">
+                        <span className="hidden sm:inline">Convert all to</span>
+                        <select
+                          aria-label="Convert all queued files to format"
+                          defaultValue=""
+                          onChange={(e) => {
+                            applyFormatToAll(e.target.value);
+                            e.currentTarget.value = "";
+                          }}
+                          className="min-h-[36px] rounded-lg border border-line bg-surface px-2.5 font-mono text-[11px] font-medium text-ink focus:border-accent focus:outline-none cursor-pointer"
+                        >
+                          <option value="" disabled>
+                            Convert all…
+                          </option>
+                          {batchOptions.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                  </div>
 
                   <div className="flex items-center gap-2">
                     {!confirmClear ? (
@@ -983,7 +1201,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                             <div className="flex min-w-0 items-center gap-3">
                               <div
                                 className={cn(
-                                  "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border",
+                                  "flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border",
                                   convertedFile?.url
                                     ? "border-ok/30 bg-ok-soft text-ok"
                                     : "border-line bg-surface-subtle text-ink-secondary"
@@ -991,6 +1209,12 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                               >
                                 {convertedFile?.converting ? (
                                   <Loader2 className="h-4.5 w-4.5 animate-spin text-accent" aria-hidden="true" />
+                                ) : item.previewUrl && !convertedFile?.url ? (
+                                  <img
+                                    src={item.previewUrl}
+                                    alt=""
+                                    className="h-full w-full object-cover"
+                                  />
                                 ) : convertedFile?.url ? (
                                   <CheckCircle2 className="h-4.5 w-4.5" aria-hidden="true" />
                                 ) : (
@@ -1010,6 +1234,17 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                                     .{ext}
                                   </span>
                                   <span>{formatBytes(item.file.size)}</span>
+                                  {selectedLabel &&
+                                    canConvertClientSide(
+                                      ext,
+                                      item.selectedSubSection === "compressor" ? ext : selectedLabel,
+                                      item.selectedSubSection === "compressor"
+                                    ) &&
+                                    !convertedFile?.url && (
+                                      <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent-ink">
+                                        Instant local
+                                      </span>
+                                    )}
                                   {item.source !== "local" && (
                                     <span className="capitalize">via {item.source}</span>
                                   )}
@@ -1017,8 +1252,33 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                                     <span className="text-accent-ink">Converting…</span>
                                   )}
                                   {convertedFile?.url && typeof convertedFile.size === "number" && (
-                                    <span className="text-ok">
-                                      → {formatBytes(convertedFile.size)}
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <span className="text-ok">
+                                        → {formatBytes(convertedFile.size)}
+                                      </span>
+                                      {item.file.size > 0 && (() => {
+                                        const pct = Math.round(
+                                          ((convertedFile.size - item.file.size) / item.file.size) * 100
+                                        );
+                                        if (pct === 0) return null;
+                                        return (
+                                          <span
+                                            className={cn(
+                                              "rounded px-1.5 py-0.5 text-[10px] font-semibold",
+                                              pct < 0
+                                                ? "bg-ok-soft text-ok"
+                                                : "bg-surface-subtle text-ink-muted"
+                                            )}
+                                          >
+                                            {pct > 0 ? `+${pct}%` : `${pct}%`}
+                                          </span>
+                                        );
+                                      })()}
+                                      {convertedFile.viaClient && (
+                                        <span className="rounded bg-surface-subtle px-1.5 py-0.5 text-[10px] text-ink-muted">
+                                          Local
+                                        </span>
+                                      )}
                                     </span>
                                   )}
                                 </div>

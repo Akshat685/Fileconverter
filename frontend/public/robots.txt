@@ -1,2 +1,4 @@
 User-agent: *
 Allow: /
+
+Sitemap: https://fileconverter-6uso.vercel.app/sitemap.xml

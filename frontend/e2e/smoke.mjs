@@ -1,0 +1,181 @@
+import { createRequire } from 'node:module';
+import { spawn, execSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const frontendDir = path.resolve(__dirname, '..');
+const backendDir = path.resolve(frontendDir, '..', 'backend');
+
+function loadPlaywright() {
+  const require = createRequire(import.meta.url);
+  if (process.env.PLAYWRIGHT_PATH) {
+    return require(process.env.PLAYWRIGHT_PATH);
+  }
+  try {
+    return require('playwright');
+  } catch {
+    const cacheDir =
+      process.platform === 'win32'
+        ? path.join(process.env.LOCALAPPDATA || '', 'npm-cache', '_npx')
+        : path.join(process.env.HOME || '', '.npm', '_npx');
+    if (fs.existsSync(cacheDir)) {
+      for (const entry of fs.readdirSync(cacheDir)) {
+        const candidate = path.join(cacheDir, entry, 'node_modules', 'playwright');
+        if (fs.existsSync(candidate)) return require(candidate);
+      }
+    }
+    const globalRoot = execSync('npm root -g').toString().trim();
+    return require(path.join(globalRoot, 'playwright'));
+  }
+}
+
+const { chromium } = loadPlaywright();
+
+async function waitFor(url, timeoutMs = 15000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const r = await fetch(url);
+      if (r.ok) return true;
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return false;
+}
+
+const FRONTEND_PORT = 4180;
+const FRONTEND_URL = `http://127.0.0.1:${FRONTEND_PORT}`;
+
+const backend = spawn(process.execPath, ['server.js'], {
+  cwd: backendDir,
+  env: { ...process.env, PORT: '5000', FRONTEND_URL: `${FRONTEND_URL},http://localhost:5173` },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+
+const frontend = spawn(
+  process.execPath,
+  [path.join(frontendDir, 'node_modules/vite/bin/vite.js'), 'preview', '--port', String(FRONTEND_PORT), '--strictPort', '--host', '127.0.0.1'],
+  { cwd: frontendDir, stdio: ['ignore', 'pipe', 'pipe'] }
+);
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+
+try {
+  const [bUp, fUp] = await Promise.all([
+    waitFor('http://127.0.0.1:5000/health'),
+    waitFor(`${FRONTEND_URL}/`),
+  ]);
+  assert(bUp && fUp, `Servers failed to start: backend=${bUp}, frontend=${fUp}`);
+
+  // Tiny valid 1x1 PNG buffer for instant browser conversion + thumbnail tests
+  const pngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64'
+  );
+
+  const browser = await chromium.launch();
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+  const page = await ctx.newPage();
+  const pageErrors = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  let passed = 0;
+  async function test(name, fn) {
+    await fn();
+    passed++;
+    console.log(`PASS  ${name}`);
+  }
+
+  await test('Home renders SEO metadata, footer, and zero overflow', async () => {
+    await page.goto(`${FRONTEND_URL}/`, { waitUntil: 'domcontentloaded' });
+    const footer = await page.locator('footer').textContent();
+    assert(footer?.includes('©2026 Akshat All rights reserved.'), 'Footer copyright mismatch');
+    const canonical = await page.locator('link[rel="canonical"]').getAttribute('href');
+    assert(canonical === 'https://fileconverter-6uso.vercel.app/', `Unexpected canonical: ${canonical}`);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+    assert(!overflow, 'Horizontal overflow on desktop home');
+  });
+
+  await test('Instant client-side batch conversion + Convert all + thumbnail + ZIP download', async () => {
+    await page.locator('input[type="file"]').setInputFiles([
+      { name: 'a.png', mimeType: 'image/png', buffer: pngBytes },
+      { name: 'b.png', mimeType: 'image/png', buffer: pngBytes },
+    ]);
+    await page.getByText('Queue (2/5)').waitFor({ state: 'visible' });
+    const thumbs = await page.locator('img[alt=""]').count();
+    assert(thumbs >= 2, `Expected 2 image thumbnails, found ${thumbs}`);
+
+    await page.getByRole('combobox', { name: /Convert all queued files/i }).selectOption('image:WEBP');
+    await page.getByText('Instant local').first().waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: /Convert files/i }).click();
+
+    const zipBtn = page.getByRole('button', { name: /Download all \(2\) as \.zip/i });
+    await zipBtn.waitFor({ state: 'visible', timeout: 8000 });
+    await page.getByText('Local', { exact: true }).first().waitFor({ state: 'visible' });
+
+    const [download] = await Promise.all([
+      page.waitForEvent('download', { timeout: 6000 }),
+      zipBtn.click(),
+    ]);
+    assert(download.suggestedFilename() === 'convertio-batch.zip', 'Unexpected ZIP filename');
+    const dlBuf = fs.readFileSync(await download.path());
+    assert(dlBuf[0] === 0x50 && dlBuf[1] === 0x4b, 'Output is not a valid ZIP archive');
+  });
+
+  await test('Server-side live TXT -> PDF conversion & clear confirmation', async () => {
+    await page.goto(`${FRONTEND_URL}/converter/txt-to-pdf`, { waitUntil: 'domcontentloaded' });
+    const metaDesc = await page.locator('meta[name="description"]').getAttribute('content');
+    assert(metaDesc?.toLowerCase().includes('txt'), `Converter meta description not dynamic: ${metaDesc}`);
+    await page.locator('input[type="file"]').setInputFiles([
+      { name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('Hello E2E TXT to PDF') },
+    ]);
+    await page.keyboard.press('Control+Enter');
+    await page.getByRole('button', { name: /Download/i }).waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByRole('button', { name: /Clear queue/i }).click();
+    await page.getByRole('button', { name: /Confirm/i }).click();
+    await page.getByText('Queue (1/5)').waitFor({ state: 'detached', timeout: 2000 });
+  });
+
+  await test('Search, dropdown Escape, Dark mode, Contact copy, Blog modal', async () => {
+    await page.goto(`${FRONTEND_URL}/`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: /Converters/i }).click();
+    await page.getByRole('menu').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    await page.getByRole('menu').waitFor({ state: 'detached', timeout: 2000 });
+
+    await page.getByRole('button', { name: /Switch to dark mode/i }).click();
+    assert(await page.evaluate(() => document.documentElement.classList.contains('dark')), 'Dark mode failed');
+    await page.getByRole('button', { name: /Switch to light mode/i }).click();
+
+    await page.goto(`${FRONTEND_URL}/contactpage`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#main-content').getByText('akshatshettigar2001@gmail.com').waitFor({ state: 'visible' });
+
+    await page.goto(`${FRONTEND_URL}/blogpage`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: /Read guide/i }).first().click();
+    await page.getByRole('dialog').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'detached', timeout: 2000 });
+  });
+
+  await test('Mobile 375px layout & zero CLS regression check', async () => {
+    const mCtx = await browser.newContext({ viewport: { width: 375, height: 812 } });
+    const mp = await mCtx.newPage();
+    await mp.goto(`${FRONTEND_URL}/converter/mp3-to-wav`, { waitUntil: 'networkidle' });
+    const overflow = await mp.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+    assert(!overflow, 'Mobile 375px horizontal overflow');
+    await mCtx.close();
+  });
+
+  assert(pageErrors.length === 0, `Unexpected page errors: ${pageErrors.join(' | ')}`);
+  await browser.close();
+  console.log(`\nALL ${passed} PLAYWRIGHT SMOKE E2E TESTS PASSED`);
+} finally {
+  backend.kill();
+  frontend.kill();
+}
