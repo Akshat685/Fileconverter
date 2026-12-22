@@ -8,6 +8,14 @@ const { ZipArchive } = require('archiver');
 const sevenZip = require('node-7z');
 const sevenBin = require('7zip-bin');
 
+if (process.platform !== 'win32' && sevenBin.path7za) {
+  try {
+    fs.chmodSync(sevenBin.path7za, 0o755);
+  } catch {
+    // Ignore if filesystem is read-only
+  }
+}
+
 const BACKEND_DIR = path.resolve(__dirname);
 const UPLOADS_DIR = path.join(BACKEND_DIR, 'uploads');
 const PORT = 5055;

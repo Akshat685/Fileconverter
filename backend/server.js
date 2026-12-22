@@ -25,6 +25,21 @@ const { decodeWbmpToPng, decodeEpsToPng, extractTextFromDocument } = require('./
 
 if (ffmpegPath) {
   ffmpeg.setFfmpegPath(ffmpegPath);
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(ffmpegPath, 0o755);
+    } catch {
+      // Ignore if binary is on a read-only filesystem
+    }
+  }
+}
+
+if (process.platform !== 'win32' && sevenBin.path7za) {
+  try {
+    fs.chmodSync(sevenBin.path7za, 0o755);
+  } catch (err) {
+    console.warn('Could not chmod 7za binary:', err.message);
+  }
 }
 
 const execFilePromise = util.promisify(execFile);
