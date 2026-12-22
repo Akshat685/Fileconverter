@@ -30,6 +30,7 @@ import {
   MAX_FILES,
   QUALITY_MAP,
   SUPPORTED_DOCUMENT_INPUTS,
+  SUPPORTED_EBOOK_INPUTS,
   formatBytes,
   getCurrentFormatOptions,
   getFormatSection,
@@ -575,9 +576,16 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
       setErrorMessage("Add at least one file before converting.");
       return;
     }
-    if (selectedFiles.some((item) => item.section === "ebook")) {
+    const unsupportedEbook = selectedFiles.find((item) => {
+      const ext = item.file.name.split(".").pop()?.toLowerCase() || "";
+      return (
+        item.section === "ebook" &&
+        !SUPPORTED_EBOOK_INPUTS.includes(ext as (typeof SUPPORTED_EBOOK_INPUTS)[number])
+      );
+    });
+    if (unsupportedEbook) {
       setErrorMessage(
-        "Ebook conversions require desktop Calibre and are currently unavailable on the hosted server."
+        `Converting "${unsupportedEbook.file.name}" requires desktop Calibre. EPUB and FB2 are supported natively.`
       );
       return;
     }
@@ -905,7 +913,12 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
     selectedFiles.length > 0 &&
     selectedFiles.every((item) => {
       const ext = item.file.name.split(".").pop()?.toLowerCase() || "";
-      if (item.section === "ebook") return false;
+      if (
+        item.section === "ebook" &&
+        !SUPPORTED_EBOOK_INPUTS.includes(ext as (typeof SUPPORTED_EBOOK_INPUTS)[number])
+      ) {
+        return false;
+      }
       if (
         item.section === "document" &&
         !SUPPORTED_DOCUMENT_INPUTS.includes(ext as (typeof SUPPORTED_DOCUMENT_INPUTS)[number])
@@ -939,11 +952,13 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
   const sharedBatchSection =
     selectedFiles.length >= 2 &&
     firstSection &&
-    firstSection !== "ebook" &&
     selectedFiles.every((item) => {
+      const ext = item.file.name.split(".").pop()?.toLowerCase() || "";
       if (item.section !== firstSection) return false;
+      if (item.section === "ebook") {
+        return SUPPORTED_EBOOK_INPUTS.includes(ext as (typeof SUPPORTED_EBOOK_INPUTS)[number]);
+      }
       if (item.section === "document") {
-        const ext = item.file.name.split(".").pop()?.toLowerCase() || "";
         return SUPPORTED_DOCUMENT_INPUTS.includes(ext as (typeof SUPPORTED_DOCUMENT_INPUTS)[number]);
       }
       return true;
@@ -1173,7 +1188,11 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                       const activeSub = item.selectedSubSection || subKeys[0];
                       const formatChoices = getCurrentFormatOptions(item.section, activeSub);
                       const selectedLabel = item.selectedFormat.split(":")[1];
-                      const isEbook = item.section === "ebook";
+                      const isEbook =
+                        item.section === "ebook" &&
+                        !SUPPORTED_EBOOK_INPUTS.includes(
+                          ext.toLowerCase() as (typeof SUPPORTED_EBOOK_INPUTS)[number]
+                        );
                       const isUnsupportedDoc =
                         item.section === "document" &&
                         !SUPPORTED_DOCUMENT_INPUTS.includes(
@@ -1288,7 +1307,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                             <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
                               {isEbook ? (
                                 <span className="rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-xs font-medium text-warn">
-                                  Unavailable on hosted server
+                                  Requires Calibre (use EPUB or FB2)
                                 </span>
                               ) : isUnsupportedDoc ? (
                                 <span className="rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-xs font-medium text-warn">

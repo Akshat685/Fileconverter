@@ -16,7 +16,10 @@ export const ACCEPTED_EXTENSIONS = [
   ".epub", ".mobi", ".azw3", ".fb2", ".lit", ".lrf", ".pdb", ".tcr",
 ];
 
-export const SUPPORTED_DOCUMENT_INPUTS = ["pdf", "txt"] as const;
+export const SUPPORTED_DOCUMENT_INPUTS = [
+  "pdf", "txt", "doc", "docx", "rtf", "odt", "html", "ppt", "pptx", "xlsx",
+] as const;
+export const SUPPORTED_EBOOK_INPUTS = ["epub", "fb2"] as const;
 
 export const FORMAT_OPTIONS: FormatOptionGroups = {
   image: {
@@ -35,9 +38,9 @@ export const FORMAT_OPTIONS: FormatOptionGroups = {
   video: {
     video: ["AVI", "FLV"],
   },
-  document: ["PDF", "DOCX", "RTF", "ODT"],
+  document: ["PDF", "DOCX", "TXT", "RTF", "ODT"],
   archive: ["ZIP", "7Z"],
-  ebook: [],
+  ebook: ["PDF", "TXT", "DOCX", "RTF", "ODT"],
 };
 
 export const QUALITY_MAP: Record<string, number> = {
@@ -114,13 +117,13 @@ export const CONVERTER_CATEGORIES: ConverterCategoryMeta[] = [
     slug: "document",
     label: "Document Converter",
     shortLabel: "Documents",
-    description: "Convert PDF and TXT files into DOCX, PDF, TXT, RTF, ODT, or raster images.",
-    extensions: ["PDF", "TXT", "DOCX", "RTF", "ODT"],
+    description: "Convert PDF, TXT, DOCX, DOC, RTF, ODT, HTML, PPTX, and XLSX into PDF, DOCX, TXT, RTF, or ODT.",
+    extensions: ["PDF", "TXT", "DOCX", "DOC", "RTF", "ODT", "HTML", "PPTX", "XLSX"],
     popularPairs: [
       { from: "PDF", to: "DOCX", slug: "pdf-to-docx" },
+      { from: "DOCX", to: "PDF", slug: "docx-to-pdf" },
       { from: "PDF", to: "TXT", slug: "pdf-to-txt" },
       { from: "PDF", to: "RTF", slug: "pdf-to-rtf" },
-      { from: "PDF", to: "ODT", slug: "pdf-to-odt" },
       { from: "TXT", to: "PDF", slug: "txt-to-pdf" },
       { from: "PDF", to: "PNG", slug: "pdf-to-png" },
     ],
@@ -187,11 +190,15 @@ export const CONVERTER_CATEGORIES: ConverterCategoryMeta[] = [
     slug: "ebook",
     label: "Ebook Converter",
     shortLabel: "Ebooks",
-    description: "Reference formats for EPUB, MOBI, AZW3, FB2, and digital reading workflows.",
-    extensions: ["EPUB", "MOBI", "AZW3", "FB2", "LIT", "LRF", "PDB", "TCR"],
-    popularPairs: [],
-    available: false,
-    note: "Hosted ebook conversion requires desktop Calibre and is currently disabled on the server.",
+    description: "Convert EPUB and FB2 ebooks directly into PDF, DOCX, TXT, RTF, or ODT.",
+    extensions: ["EPUB", "FB2"],
+    popularPairs: [
+      { from: "EPUB", to: "PDF", slug: "epub-to-pdf" },
+      { from: "FB2", to: "PDF", slug: "fb2-to-pdf" },
+      { from: "EPUB", to: "TXT", slug: "epub-to-txt" },
+    ],
+    available: true,
+    note: "EPUB and FB2 convert natively on the server. Legacy binary Kindle formats (MOBI, AZW3, LIT, LRF, PDB, TCR) still require desktop Calibre.",
   },
   {
     slug: "device",

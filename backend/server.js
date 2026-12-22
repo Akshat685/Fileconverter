@@ -21,6 +21,7 @@ const rateLimit = require('express-rate-limit');
 const { optimize: optimizeSvg } = require('svgo');
 const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
 const { Document, Packer, Paragraph, TextRun } = require('docx');
+const { decodeWbmpToPng, decodeEpsToPng, extractTextFromDocument } = require('./converters');
 
 if (ffmpegPath) {
   ffmpeg.setFfmpegPath(ffmpegPath);
@@ -63,8 +64,11 @@ const convertedDir = path.resolve(__dirname, 'converted');
 
 const SUPPORTED_COMPRESS_FORMATS = ['jpg', 'jpeg', 'png', 'gif', 'svg', 'pdf'];
 const IMAGE_INPUT_FORMATS = ['bmp', 'eps', 'gif', 'ico', 'png', 'svg', 'tga', 'tiff', 'wbmp', 'webp', 'jpg', 'jpeg'];
+const FFMPEG_DECODE_IMAGE_FORMATS = new Set(['bmp', 'ico', 'tga']);
 const SHARP_IMAGE_OUTPUTS = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'tiff', 'avif'];
 const DIRECT_IMAGE_TO_PDF_FORMATS = ['jpg', 'jpeg', 'png'];
+const NATIVE_EBOOK_FORMATS = ['epub', 'fb2'];
+const DISABLED_EBOOK_FORMATS = ['mobi', 'azw3', 'lit', 'lrf', 'pdb', 'tcr'];
 
 const allFormats = [
   ...IMAGE_INPUT_FORMATS,
@@ -72,6 +76,7 @@ const allFormats = [
   'mp3', 'wav', 'aac', 'flac', 'ogg', 'opus', 'wma', 'aiff', 'm4v', 'mmf', '3g2',
   'mp4', 'avi', 'mov', 'webm', 'mkv', 'flv', 'wmv', '3gp', 'mpg', 'ogv',
   'zip', '7z',
+  ...NATIVE_EBOOK_FORMATS,
 ];
 
 const supportedFormats = {
@@ -82,6 +87,7 @@ const supportedFormats = {
   video: ['mp4', 'avi', 'mov', 'webm', 'mkv', 'flv', 'wmv', '3gp', 'mpg', 'ogv'],
   document: ['docx', 'pdf', 'txt', 'rtf', 'odt'],
   archive: ['zip', '7z'],
+  ebook: ['pdf', 'txt', 'docx', 'rtf', 'odt'],
 };
 
 function sanitizeBaseName(name) {
@@ -312,8 +318,8 @@ const upload = multer({
     const ext = path.extname(file.originalname).toLowerCase().slice(1);
     if (allFormats.includes(ext)) {
       cb(null, true);
-    } else if (['epub', 'mobi', 'azw3', 'fb2', 'lit', 'lrf', 'pdb', 'tcr'].includes(ext)) {
-      cb(new HttpError(400, 'Ebook conversions require desktop Calibre and are currently unavailable on the hosted server.'), false);
+    } else if (DISABLED_EBOOK_FORMATS.includes(ext)) {
+      cb(new HttpError(400, `Converting .${ext} requires desktop Calibre. EPUB and FB2 are supported natively.`), false);
     } else {
       cb(new HttpError(400, `Unsupported file type: .${ext || 'unknown'}.`), false);
     }
@@ -531,24 +537,88 @@ async function compressPDF(inputPath, outputPath, quality = 80, displayName = 'f
   await fsPromises.writeFile(outputPath, compressedBytes);
 }
 
+async function decodeSpecialImageToPng(inputPath, inputExt, displayName) {
+  const cleanExt = inputExt.toLowerCase();
+  const tempPng = path.join(uploadsDir, `decode_${crypto.randomUUID()}.png`);
+
+  if (FFMPEG_DECODE_IMAGE_FORMATS.has(cleanExt)) {
+    if (!ffmpegPath) {
+      throw new HttpError(500, `Image decoder unavailable for .${cleanExt}.`);
+    }
+    try {
+      // TGA has no magic signature, so explicitly pass the input demuxer for extensionless Multer temp files
+      const ffArgs =
+        cleanExt === 'tga'
+          ? ['-y', '-loglevel', 'error', '-f', 'image2', '-vcodec', 'targa', '-i', inputPath, tempPng]
+          : ['-y', '-loglevel', 'error', '-i', inputPath, tempPng];
+      await execFilePromise(ffmpegPath, ffArgs, {
+        timeout: 20000,
+      });
+      return tempPng;
+    } catch {
+      await cleanupFiles([tempPng]);
+      throw new HttpError(400, `Unable to decode "${displayName}". Ensure it is a valid .${cleanExt.toUpperCase()} image.`);
+    }
+  }
+
+  if (cleanExt === 'wbmp') {
+    try {
+      await decodeWbmpToPng(inputPath, tempPng);
+      return tempPng;
+    } catch (err) {
+      await cleanupFiles([tempPng]);
+      throw new HttpError(400, `Unable to decode WBMP "${displayName}": ${err.message}`);
+    }
+  }
+
+  if (cleanExt === 'eps') {
+    try {
+      await execFilePromise(
+        'gs',
+        ['-dSAFER', '-dBATCH', '-dNOPAUSE', '-dEPSCrop', '-sDEVICE=png16m', '-r150', `-sOutputFile=${tempPng}`, inputPath],
+        { timeout: 25000 }
+      );
+      await fsPromises.access(tempPng);
+      return tempPng;
+    } catch {
+      await cleanupFiles([tempPng]);
+    }
+    try {
+      await decodeEpsToPng(inputPath, tempPng);
+      return tempPng;
+    } catch (err) {
+      await cleanupFiles([tempPng]);
+      throw new HttpError(400, `Unable to convert EPS "${displayName}": ${err.message}`);
+    }
+  }
+
+  return null;
+}
+
 async function convertImageToPDF(inputPath, outputPath, displayName = 'image') {
   let imagePathForPdf = inputPath;
   let tempRasterPath = null;
+  let tempDecodedPath = null;
+  const inputExt = path.extname(displayName).toLowerCase().slice(1);
 
   try {
-    const buffer = await fsPromises.readFile(inputPath);
-    const detected = await fileTypeFromBuffer(buffer);
-    const isSvgText = !detected && /^\s*(<\?xml[\s\S]*?)?<svg[\s>]/i.test(buffer.toString('utf8', 0, 512));
+    if (FFMPEG_DECODE_IMAGE_FORMATS.has(inputExt) || inputExt === 'wbmp' || inputExt === 'eps') {
+      tempDecodedPath = await decodeSpecialImageToPng(inputPath, inputExt, displayName);
+      if (tempDecodedPath) imagePathForPdf = tempDecodedPath;
+    } else {
+      const buffer = await fsPromises.readFile(inputPath);
+      const detected = await fileTypeFromBuffer(buffer);
+      const isSvgText = !detected && /^\s*(<\?xml[\s\S]*?)?<svg[\s>]/i.test(buffer.toString('utf8', 0, 512));
 
-    if (!detected && !isSvgText) {
-      throw new HttpError(400, `Invalid or unsupported image file: ${displayName}.`);
-    }
+      if (!detected && !isSvgText) {
+        throw new HttpError(400, `Invalid or unsupported image file: ${displayName}.`);
+      }
 
-    if (!detected || !DIRECT_IMAGE_TO_PDF_FORMATS.includes(detected.ext.toLowerCase())) {
-      // Rasterize GIF/WEBP/SVG/TIFF/BMP etc. to PNG first so image-to-pdf handles them cleanly
-      tempRasterPath = path.join(uploadsDir, `raster_${crypto.randomUUID()}.png`);
-      await sharp(inputPath).png().toFile(tempRasterPath);
-      imagePathForPdf = tempRasterPath;
+      if (!detected || !DIRECT_IMAGE_TO_PDF_FORMATS.includes(detected.ext.toLowerCase())) {
+        tempRasterPath = path.join(uploadsDir, `raster_${crypto.randomUUID()}.png`);
+        await sharp(inputPath).png().toFile(tempRasterPath);
+        imagePathForPdf = tempRasterPath;
+      }
     }
 
     await new Promise((resolve, reject) => {
@@ -565,18 +635,26 @@ async function convertImageToPDF(inputPath, outputPath, displayName = 'image') {
     if (err instanceof HttpError) throw err;
     throw new HttpError(400, `Failed to convert "${displayName}" to PDF: ${err.message}`);
   } finally {
-    if (tempRasterPath) {
-      await cleanupFiles([tempRasterPath]);
-    }
+    await cleanupFiles([tempRasterPath, tempDecodedPath]);
   }
 }
 
 async function convertImage(inputPath, outputPath, format, displayName) {
+  const inputExt = path.extname(displayName).toLowerCase().slice(1);
   if (SHARP_IMAGE_OUTPUTS.includes(format)) {
+    let sourcePath = inputPath;
+    let tempDecoded = null;
     try {
-      await sharp(inputPath).toFormat(format).toFile(outputPath);
-    } catch {
+      if (FFMPEG_DECODE_IMAGE_FORMATS.has(inputExt) || inputExt === 'wbmp' || inputExt === 'eps') {
+        tempDecoded = await decodeSpecialImageToPng(inputPath, inputExt, displayName);
+        if (tempDecoded) sourcePath = tempDecoded;
+      }
+      await sharp(sourcePath).toFormat(format).toFile(outputPath);
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
       throw new HttpError(400, `Unable to convert "${displayName}" to ${format.toUpperCase()}. Ensure the file is a valid image.`);
+    } finally {
+      await cleanupFiles([tempDecoded]);
     }
   } else if (format === 'pdf') {
     await convertImageToPDF(inputPath, outputPath, displayName);
@@ -688,42 +766,56 @@ async function convertDocument(inputPath, outputPath, format, displayName) {
     return;
   }
 
-  // Try LibreOffice headless when installed (e.g., inside backend/Dockerfile)
-  try {
-    const loOutDir = path.join(convertedDir, `lo_${crypto.randomUUID()}`);
-    await fsPromises.mkdir(loOutDir, { recursive: true });
+  // Try LibreOffice headless first when installed (highest layout fidelity)
+  if (!NATIVE_EBOOK_FORMATS.includes(inputExt)) {
     try {
-      await execFilePromise('soffice', ['--headless', '--convert-to', format, '--outdir', loOutDir, inputPath], {
-        timeout: 60000,
-      });
-      const loFiles = await fsPromises.readdir(loOutDir);
-      const match = loFiles.find((name) => name.toLowerCase().endsWith(`.${format}`));
-      if (!match) throw new Error('LibreOffice did not produce an output file.');
-      await fsPromises.rename(path.join(loOutDir, match), outputPath);
-      return;
-    } finally {
-      await fsPromises.rm(loOutDir, { recursive: true, force: true }).catch(() => {});
-    }
-  } catch (loErr) {
-    if (loErr && loErr.code !== 'ENOENT') {
-      console.warn(`LibreOffice conversion attempt failed: ${loErr.message}`);
+      const loOutDir = path.join(convertedDir, `lo_${crypto.randomUUID()}`);
+      await fsPromises.mkdir(loOutDir, { recursive: true });
+      try {
+        await execFilePromise('soffice', ['--headless', '--convert-to', format, '--outdir', loOutDir, inputPath], {
+          timeout: 60000,
+        });
+        const loFiles = await fsPromises.readdir(loOutDir);
+        const match = loFiles.find((name) => name.toLowerCase().endsWith(`.${format}`));
+        if (!match) throw new Error('LibreOffice did not produce an output file.');
+        await fsPromises.rename(path.join(loOutDir, match), outputPath);
+        return;
+      } finally {
+        await fsPromises.rm(loOutDir, { recursive: true, force: true }).catch(() => {});
+      }
+    } catch (loErr) {
+      if (loErr && loErr.code !== 'ENOENT') {
+        console.warn(`LibreOffice conversion attempt failed: ${loErr.message}`);
+      }
     }
   }
 
-  throw new HttpError(
-    400,
-    `Converting .${inputExt} requires LibreOffice on the server. Currently supported document inputs are PDF and TXT.`
-  );
+  // Pure-JS text extraction fallback (supports TXT, DOCX, DOC, RTF, ODT, HTML, PPTX, PPT, XLSX, EPUB, FB2)
+  try {
+    const extracted = await extractTextFromDocument(inputPath, inputExt);
+    if (!extracted || !extracted.trim()) {
+      throw new HttpError(400, `No readable text found in "${displayName}".`);
+    }
+    await writeTextAsFormat(extracted, outputPath, format);
+    return;
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    throw new HttpError(400, `Failed to convert "${displayName}" to ${format.toUpperCase()}: ${err.message}`);
+  }
 }
 
 async function convertMedia(inputPath, outputPath, format) {
   let command;
   const job = new Promise((resolve, reject) => {
-    command = ffmpeg(inputPath)
-      .toFormat(format)
+    command = ffmpeg(inputPath).toFormat(format);
+    if (format === 'flv') {
+      // FLV only supports 11025, 22050, or 44100 Hz audio (fixes 8 kHz 3GP/AMR inputs)
+      command = command.audioFrequency(44100);
+    }
+    command
       .on('end', () => resolve())
-      .on('error', (err) => reject(new HttpError(400, `Media conversion failed: ${err.message}`)));
-    command.save(outputPath);
+      .on('error', (err) => reject(new HttpError(400, `Media conversion failed: ${err.message}`)))
+      .save(outputPath);
   });
   return withTimeout(job, conversionTimeout, () => {
     if (command && typeof command.kill === 'function') {
@@ -927,6 +1019,9 @@ app.post('/api/convert', convertLimiter, upload.array('files', 5), async (req, r
                 await convertMedia(inputPath, outputPath, outputExt);
                 break;
               case 'document':
+                await convertDocument(inputPath, outputPath, outputExt, file.originalname);
+                break;
+              case 'ebook':
                 await convertDocument(inputPath, outputPath, outputExt, file.originalname);
                 break;
               case 'archive':
