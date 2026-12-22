@@ -1,35 +1,100 @@
-import { FaCog, FaStar } from "react-icons/fa";
+import { useEffect, useRef } from "react";
+import gsap from "gsap";
+import { ScrollTrigger } from "gsap/ScrollTrigger";
+import { Cloud, Layers, ShieldCheck, Zap } from "lucide-react";
 
-const Features = () => {
+gsap.registerPlugin(ScrollTrigger);
+
+const CAPABILITIES = [
+  {
+    index: "01",
+    icon: Layers,
+    title: "300+ formats supported",
+    description:
+      "Built for cross-format workflows across images, PDFs, documents, audio, video, and archives in one unified toolset.",
+  },
+  {
+    index: "02",
+    icon: Zap,
+    title: "Fast and easy",
+    description:
+      "Drop your files on the page, choose an output format or compression preset, and convert your batch in seconds.",
+  },
+  {
+    index: "03",
+    icon: Cloud,
+    title: "Local or cloud import",
+    description:
+      "Pull files directly from your device, Dropbox, or Google Drive with lazy-loaded pickers that never slow down initial load.",
+  },
+  {
+    index: "04",
+    icon: ShieldCheck,
+    title: "Private by design",
+    description:
+      "Uploaded files are handled strictly for conversion and deleted automatically after download — no account required.",
+  },
+] as const;
+
+export default function Features() {
+  const sectionRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const el = sectionRef.current;
+    if (!el) return;
+
+    const mm = gsap.matchMedia();
+    mm.add("(prefers-reduced-motion: no-preference)", () => {
+      const ctx = gsap.context(() => {
+        gsap.fromTo(
+          ".capability-item",
+          { y: 14, opacity: 0.99 },
+          {
+            y: 0,
+            opacity: 1,
+            duration: 0.5,
+            stagger: 0.06,
+            ease: "power3.out",
+            clearProps: "transform",
+            scrollTrigger: {
+              trigger: el,
+              start: "top 95%",
+              once: true,
+            },
+          }
+        );
+      }, el);
+      return () => ctx.revert();
+    });
+
+    return () => mm.revert();
+  }, []);
+
   return (
-    <section className="bg-white py-8 sm:py-12 lg:py-16">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 sm:grid-cols-2 gap-6 sm:gap-8 lg:gap-12 text-center">
-        {/* Feature 1 */}
-        <div className="flex flex-col items-center">
-          <div className="w-14 h-14 sm:w-16 sm:h-16 mb-4 sm:mb-6 flex items-center justify-center rounded-full border border-black">
-            <FaCog className="text-red-500 text-lg sm:text-xl" />
-          </div>
-          <h2 className="text-base sm:text-lg lg:text-xl font-semibold mb-3 sm:mb-4">300+ formats supported</h2>
-          <p className="text-gray-800 text-sm sm:text-base leading-6 sm:leading-7 max-w-xs mx-auto">
-            We support more than 25600 different conversions between more than 300
-            different file formats. More than any other converter.
-          </p>
-        </div>
-
-        {/* Feature 2 */}
-        <div className="flex flex-col items-center">
-          <div className="w-14 h-14 sm:w-16 sm:h-16 mb-4 sm:mb-6 flex items-center justify-center rounded-full border border-black">
-            <FaStar className="text-red-500 text-lg sm:text-xl" />
-          </div>
-          <h2 className="text-base sm:text-lg lg:text-xl font-semibold mb-3 sm:mb-4">Fast and easy</h2>
-          <p className="text-gray-800 text-sm sm:text-base leading-6 sm:leading-7 max-w-xs mx-auto">
-            Just drop your files on the page, choose an output format and click "Convert" button.
-            Wait a little for the process to complete.
-          </p>
+    <section
+      ref={sectionRef}
+      aria-label="Key capabilities"
+      className="border-y border-line bg-surface/60"
+    >
+      <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:px-8 lg:py-14">
+        <div className="grid grid-cols-1 gap-8 sm:grid-cols-2 lg:grid-cols-4 lg:gap-6">
+          {CAPABILITIES.map(({ index, icon: Icon, title, description }) => (
+            <div
+              key={index}
+              className="capability-item flex flex-col gap-3 lg:border-l lg:border-line lg:pl-6 lg:first:border-l-0 lg:first:pl-0"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-surface text-accent">
+                  <Icon className="h-4.5 w-4.5" aria-hidden="true" />
+                </div>
+                <span className="font-mono text-[11px] text-ink-muted">{index}</span>
+              </div>
+              <h2 className="font-display text-base font-semibold text-ink">{title}</h2>
+              <p className="text-sm leading-relaxed text-ink-muted">{description}</p>
+            </div>
+          ))}
         </div>
       </div>
     </section>
   );
-};
-
-export default Features;
+}

@@ -1,107 +1,106 @@
-import React from "react";
+import { useEffect, useRef } from "react";
+import gsap from "gsap";
+import { ScrollTrigger } from "gsap/ScrollTrigger";
+import { MAX_FILES, MAX_FILE_SIZE_MB } from "../data/formats";
+
+gsap.registerPlugin(ScrollTrigger);
 
 interface InstructionsProps {
   converterType: string;
 }
 
-const Instructions: React.FC<InstructionsProps> = ({ converterType }) => {
-  const getInstructionTitle = () => {
-    return `How to use ${converterType}?`;
-  };
+function getSteps(converterType: string): Array<{ title: string; detail: string }> {
+  const isCompressor = converterType.toLowerCase().includes("compress");
+  return [
+    {
+      title: "Add your files",
+      detail: `Drop files onto the workbench or click "Choose files" (up to ${MAX_FILES} files, ${MAX_FILE_SIZE_MB} MB each). Dropbox and Google Drive imports are ready too.`,
+    },
+    {
+      title: isCompressor ? "Pick compression quality" : "Choose the output format",
+      detail: isCompressor
+        ? "Open the format selector beside each JPG, PNG, GIF, SVG, or PDF file and pick High, Medium, or Low quality."
+        : `Open the selector beside each file to pick your target format for ${converterType.toLowerCase()}.`,
+    },
+    {
+      title: isCompressor ? "Run compression" : "Start conversion",
+      detail: isCompressor
+        ? 'Click "Convert files" and let the server optimize your payload cleanly.'
+        : 'Click "Convert files". Live progress updates appear directly on each row.',
+    },
+    {
+      title: "Download your results",
+      detail:
+        'Click "Download" on individual files or "Download all" once the batch completes. Temporary server copies are removed after download.',
+    },
+  ];
+}
 
-  const getInstructions = () => {
-    if (converterType.toLowerCase().includes("converter")) {
-      const baseType = converterType.replace(" Converter", "").toLowerCase();
+export default function Instructions({ converterType }: InstructionsProps) {
+  const steps = getSteps(converterType);
+  const sectionRef = useRef<HTMLElement>(null);
 
-      switch (baseType) {
-        case "audio":
-          return [
-            'Click the "Choose Files" button to select your audio files (up to 20 files at a time)',
-            "Select the output format for your audio files",
-            'Click on the "Convert" button to start the audio conversion',
-            'When the status changes to "Done", click the "Download" button to get your converted audio files',
-          ];
-        case "video":
-          return [
-            'Click the "Choose Files" button to select your video files (up to 20 files at a time)',
-            "Choose the desired output format for your video files",
-            'Click on the "Convert" button to start the video conversion',
-            'When the status changes to "Done", click the "Download" button to get your converted video files',
-          ];
-        case "image":
-          return [
-            'Click the "Choose Files" button to select your image files (up to 20 files at a time)',
-            "Select the target image format for conversion",
-            'Click on the "Convert" button to start the image conversion',
-            'When the status changes to "Done", click the "Download" button to get your converted images',
-          ];
-        case "document":
-          return [
-            'Click the "Choose Files" button to select your document files (up to 20 files at a time)',
-            "Choose the output document format you need",
-            'Click on the "Convert" button to start the document conversion',
-            'When the status changes to "Done", click the "Download" button to get your converted documents',
-          ];
-        case "archive":
-          return [
-            'Click the "Choose Files" button to select your archive files (up to 20 files at a time)',
-            "Select the desired archive format for conversion",
-            'Click on the "Convert" button to start the archive conversion',
-            'When the status changes to "Done", click the "Download" button to get your converted archives',
-          ];
-        case "device":
-          return [
-            'Click the "Choose Files" button to select your files (up to 20 files at a time)',
-            "Choose your target device or device-specific format",
-            'Click on the "Convert" button to start the device-optimized conversion',
-            'When the status changes to "Done", click the "Download" button to get your device-compatible files',
-          ];
-        case "webservice":
-          return [
-            'Click the "Choose Files" button to select your files (up to 20 files at a time)',
-            "Select the web service format you need",
-            'Click on the "Convert" button to start the web service conversion',
-            'When the status changes to "Done", click the "Download" button to get your converted files',
-          ];
-        case "ebook":
-          return [
-            'Click the "Choose Files" button to select your ebook files (up to 20 files at a time)',
-            "Choose the target ebook format (EPUB, PDF, MOBI, etc.)",
-            'Click on the "Convert" button to start the ebook conversion',
-            'When the status changes to "Done", click the "Download" button to get your converted ebooks',
-          ];
-        case "compressor":
-          return [
-            'Click the "Choose Files" button to select your image files (up to 20 files at a time)',
-            "Adjust compression settings if needed",
-            'Click on the "Compress" button to start the image compression',
-            'When the status changes to "Done", click the "Download" button to get your compressed images',
-          ];
-      }
-    }
-
-    return [
-      'Click the "Choose Files" button to select your files (up to 20 files at a time)',
-      "Select the output format for your files",
-      'Click on the "Convert" button to start the conversion',
-      'When the status changes to "Done", click the "Download" button',
-    ];
-  };
+  useEffect(() => {
+    const el = sectionRef.current;
+    if (!el) return;
+    const mm = gsap.matchMedia();
+    mm.add("(prefers-reduced-motion: no-preference)", () => {
+      const ctx = gsap.context(() => {
+        gsap.fromTo(
+          ".step-card",
+          { y: 14, opacity: 0.99 },
+          {
+            y: 0,
+            opacity: 1,
+            duration: 0.45,
+            stagger: 0.055,
+            ease: "power3.out",
+            clearProps: "transform",
+            scrollTrigger: {
+              trigger: el,
+              start: "top 95%",
+              once: true,
+            },
+          }
+        );
+      }, el);
+      return () => ctx.revert();
+    });
+    return () => mm.revert();
+  }, []);
 
   return (
-    <div className="max-w-3xl mx-auto bg-white px-4 sm:px-6 lg:px-8 py-6 sm:py-8 lg:py-10 rounded-lg shadow-[0_0_20px_rgba(0,0,0,0.15)]">
-      <h2 className="text-xl sm:text-2xl lg:text-[28px] font-semibold text-center mb-4 sm:mb-5 lg:mb-6 text-black">
-        {getInstructionTitle()}
-      </h2>
-      <ol className="space-y-2 sm:space-y-3 text-base sm:text-lg lg:text-[18px] text-[#1a1a1a]">
-        {getInstructions().map((instruction, index) => (
-          <li key={index}>
-            {index + 1}. {instruction}
+    <section
+      ref={sectionRef}
+      aria-labelledby="how-to-heading"
+      className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:px-8"
+    >
+      <div className="mb-7">
+        <p className="font-mono text-[11px] font-medium uppercase tracking-wider text-accent-ink mb-2">
+          Workflow
+        </p>
+        <h2
+          id="how-to-heading"
+          className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-ink"
+        >
+          How to use {converterType}
+        </h2>
+      </div>
+
+      <ol className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {steps.map((step, index) => (
+          <li
+            key={step.title}
+            className="step-card studio-card rounded-xl p-5 flex flex-col gap-3"
+          >
+            <span className="font-mono text-xs font-semibold text-accent-ink">
+              0{index + 1}
+            </span>
+            <h3 className="font-display text-base font-semibold text-ink">{step.title}</h3>
+            <p className="text-sm leading-relaxed text-ink-muted">{step.detail}</p>
           </li>
         ))}
       </ol>
-    </div>
+    </section>
   );
-};
-
-export default Instructions;
+}

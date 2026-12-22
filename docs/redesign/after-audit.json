@@ -1,0 +1,650 @@
+{
+  "timestamp": "2026-12-22T16:06:59.392Z",
+  "routes": {
+    "home": {
+      "375": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 375,
+          "clientWidth": 375,
+          "dclMs": 110,
+          "fcpMs": null,
+          "lcpMs": 0,
+          "cls": 0,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "Convert any file with studio precision."
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "Convertio.info — Precision Online File Converter"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "768": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "dclMs": 80,
+          "fcpMs": 236,
+          "lcpMs": 236,
+          "cls": 0.0004,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "Convert any file with studio precision."
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "Convertio.info — Precision Online File Converter"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "1440": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 1440,
+          "clientWidth": 1440,
+          "dclMs": 288,
+          "fcpMs": 552,
+          "lcpMs": 552,
+          "cls": 0.0005,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "Convert any file with studio precision."
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "Convertio.info — Precision Online File Converter"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      }
+    },
+    "converter-image": {
+      "375": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 375,
+          "clientWidth": 375,
+          "dclMs": 212,
+          "fcpMs": 696,
+          "lcpMs": 696,
+          "cls": 0.043,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "Image Converter"
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "Image Converter — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "768": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "dclMs": 196,
+          "fcpMs": 708,
+          "lcpMs": 708,
+          "cls": 0.0004,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "Image Converter"
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "Image Converter — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "1440": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 1440,
+          "clientWidth": 1440,
+          "dclMs": 194,
+          "fcpMs": 732,
+          "lcpMs": 732,
+          "cls": 0.0004,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "Image Converter"
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "Image Converter — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      }
+    },
+    "converter-mp3-to-wav": {
+      "375": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 375,
+          "clientWidth": 375,
+          "dclMs": 267,
+          "fcpMs": 760,
+          "lcpMs": 760,
+          "cls": 0.1422,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "MP3 to WAV Converter"
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "MP3 to WAV Converter — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "768": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "dclMs": 191,
+          "fcpMs": 704,
+          "lcpMs": 704,
+          "cls": 0.0005,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "MP3 to WAV Converter"
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "MP3 to WAV Converter — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "1440": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 1440,
+          "clientWidth": 1440,
+          "dclMs": 206,
+          "fcpMs": 728,
+          "lcpMs": 728,
+          "cls": 0.0005,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "MP3 to WAV Converter"
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "MP3 to WAV Converter — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      }
+    },
+    "about": {
+      "375": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 375,
+          "clientWidth": 375,
+          "dclMs": 198,
+          "fcpMs": 672,
+          "lcpMs": 672,
+          "cls": 0.0018,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "Simplicity meets efficiency for everyday file conversion."
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "About — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "768": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "dclMs": 289,
+          "fcpMs": 784,
+          "lcpMs": 784,
+          "cls": 0.0006,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "Simplicity meets efficiency for everyday file conversion."
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "About — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "1440": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 1440,
+          "clientWidth": 1440,
+          "dclMs": 253,
+          "fcpMs": 732,
+          "lcpMs": 732,
+          "cls": 0.0054,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "Simplicity meets efficiency for everyday file conversion."
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "About — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      }
+    },
+    "blog": {
+      "375": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 375,
+          "clientWidth": 375,
+          "dclMs": 119,
+          "fcpMs": 620,
+          "lcpMs": 620,
+          "cls": 0.0005,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "Field guides for sharper conversions."
+          ],
+          "smallTargetsUnder36px": 10,
+          "navOverlaps": false,
+          "title": "Guides & Blog — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "768": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "dclMs": 86,
+          "fcpMs": 560,
+          "lcpMs": 560,
+          "cls": 0.0006,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "Field guides for sharper conversions."
+          ],
+          "smallTargetsUnder36px": 10,
+          "navOverlaps": false,
+          "title": "Guides & Blog — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "1440": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 1440,
+          "clientWidth": 1440,
+          "dclMs": 242,
+          "fcpMs": 812,
+          "lcpMs": 812,
+          "cls": 0.0004,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "Field guides for sharper conversions."
+          ],
+          "smallTargetsUnder36px": 10,
+          "navOverlaps": false,
+          "title": "Guides & Blog — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      }
+    },
+    "contact": {
+      "375": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 375,
+          "clientWidth": 375,
+          "dclMs": 196,
+          "fcpMs": 680,
+          "lcpMs": 680,
+          "cls": 0.0024,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "We'd love to hear from you."
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "Contact — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "768": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "dclMs": 385,
+          "fcpMs": 900,
+          "lcpMs": 900,
+          "cls": 0.035,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "We'd love to hear from you."
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "Contact — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "1440": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 1440,
+          "clientWidth": 1440,
+          "dclMs": 312,
+          "fcpMs": 828,
+          "lcpMs": 828,
+          "cls": 0.0008,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "We'd love to hear from you."
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "Contact — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      }
+    },
+    "privacy": {
+      "375": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 375,
+          "clientWidth": 375,
+          "dclMs": 258,
+          "fcpMs": 728,
+          "lcpMs": 728,
+          "cls": 0.0006,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "Privacy Policy"
+          ],
+          "smallTargetsUnder36px": 2,
+          "navOverlaps": false,
+          "title": "Privacy Policy — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "768": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "dclMs": 221,
+          "fcpMs": 732,
+          "lcpMs": 732,
+          "cls": 0.0003,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "Privacy Policy"
+          ],
+          "smallTargetsUnder36px": 2,
+          "navOverlaps": false,
+          "title": "Privacy Policy — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "1440": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 1440,
+          "clientWidth": 1440,
+          "dclMs": 373,
+          "fcpMs": 940,
+          "lcpMs": 940,
+          "cls": 0.0001,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "Privacy Policy"
+          ],
+          "smallTargetsUnder36px": 2,
+          "navOverlaps": false,
+          "title": "Privacy Policy — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      }
+    },
+    "not-found": {
+      "375": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 375,
+          "clientWidth": 375,
+          "dclMs": 286,
+          "fcpMs": 748,
+          "lcpMs": 748,
+          "cls": 0.0262,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "This route does not exist."
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "Page Not Found — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "768": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "dclMs": 292,
+          "fcpMs": 784,
+          "lcpMs": 784,
+          "cls": 0.0139,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "This route does not exist."
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "Page Not Found — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "1440": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 1440,
+          "clientWidth": 1440,
+          "dclMs": 344,
+          "fcpMs": 840,
+          "lcpMs": 840,
+          "cls": 0.0084,
+          "brokenImgs": [],
+          "h1Count": 1,
+          "h1Text": [
+            "This route does not exist."
+          ],
+          "smallTargetsUnder36px": 1,
+          "navOverlaps": false,
+          "title": "Page Not Found — Convertio.info"
+        },
+        "consoleErrors": [],
+        "pageErrors": [],
+        "failedRequests": []
+      }
+    }
+  },
+  "responsiveSweep": [
+    {
+      "viewport": "320x640",
+      "homeOverflow": false,
+      "convOverflow": false
+    },
+    {
+      "viewport": "360x740",
+      "homeOverflow": false,
+      "convOverflow": false
+    },
+    {
+      "viewport": "375x812",
+      "homeOverflow": false,
+      "convOverflow": false
+    },
+    {
+      "viewport": "390x844",
+      "homeOverflow": false,
+      "convOverflow": false
+    },
+    {
+      "viewport": "430x932",
+      "homeOverflow": false,
+      "convOverflow": false
+    },
+    {
+      "viewport": "768x1024",
+      "homeOverflow": false,
+      "convOverflow": false
+    },
+    {
+      "viewport": "820x1180",
+      "homeOverflow": false,
+      "convOverflow": false
+    },
+    {
+      "viewport": "1024x768",
+      "homeOverflow": false,
+      "convOverflow": false
+    },
+    {
+      "viewport": "1280x800",
+      "homeOverflow": false,
+      "convOverflow": false
+    },
+    {
+      "viewport": "1366x768",
+      "homeOverflow": false,
+      "convOverflow": false
+    },
+    {
+      "viewport": "1440x900",
+      "homeOverflow": false,
+      "convOverflow": false
+    },
+    {
+      "viewport": "1536x864",
+      "homeOverflow": false,
+      "convOverflow": false
+    },
+    {
+      "viewport": "1920x1080",
+      "homeOverflow": false,
+      "convOverflow": false
+    },
+    {
+      "viewport": "2560x1440",
+      "homeOverflow": false,
+      "convOverflow": false
+    },
+    {
+      "viewport": "812x375",
+      "homeOverflow": false,
+      "convOverflow": false
+    }
+  ],
+  "e2e": {
+    "dropdownOpenEscape": "PASS",
+    "searchNavigateAndEmpty": "PASS",
+    "directPairPageHasRelatedTools": "PASS",
+    "themeTogglePersists": "PASS",
+    "uploadQueueFormatPickerAndConvert": "PASS",
+    "maxFilesGuard": "PASS",
+    "blogFilterAndModal": "PASS",
+    "contactCopyButton": "PASS",
+    "mobileMenuAndSearch": "PASS",
+    "pageErrors": []
+  },
+  "reducedMotion": {
+    "h1Visible": true,
+    "webglCanvasCount": 0
+  },
+  "crossBrowser": {
+    "firefox": {
+      "status": "SKIPPED: browserType.launch: Host system is missing dependencies!\n\nFull list of missing libraries:\n    mozglue.dll\n    gkcodecs.dll\n    lgpllibs.dll\n"
+    },
+    "webkit": {
+      "status": "SKIPPED: browserType.launch: Host system is missing dependencies!\n\nFull list of missing libraries:\n    icudt77.dll\n"
+    }
+  }
+}

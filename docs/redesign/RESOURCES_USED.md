@@ -13,3 +13,4 @@ Tracking only resources genuinely adopted from the Priority List & 34-Category f
 | 6 | **Motion** (`motion` v15, `motion/react`) | 05 (Animations, Motion & 3D) | React presence, layout transitions, format popover, accordion, modal, mobile drawer, and `<MotionConfig reducedMotion="user">` |
 | 6 | **GSAP** (`gsap` + `ScrollTrigger`) | 05 (Animations, Motion & 3D) | Scroll-linked section choreography and hairline progress rail using `gsap.context()` + `gsap.matchMedia()` |
 | 7 | **Three.js + React Three Fiber v9** | 05 (Animations, Motion & 3D) | Lazy-loaded, demand-rendered hero Format Transformation sculpture on desktop with static SVG fallback |
+| 9 | **Vite manualChunks & React.lazy** | 18 (Performance Optimization) | Route-level code splitting and vendor chunk isolation cutting initial app shell chunk from 563.91 kB to 81.42 kB |

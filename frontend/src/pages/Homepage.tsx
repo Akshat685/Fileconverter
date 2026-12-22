@@ -1,23 +1,16 @@
-import Navbar from "../components/Navbar";
+import Layout from "../components/Layout";
+import Heading from "../components/Heading";
 import Dropbox from "../components/Dropbox";
 import Features from "../components/Features";
-import Footer from "../components/Footer";
-import FileConverter from "../components/Fileconverter";
-import Heading from "../components/Heading";
+import FileConverters from "../components/Fileconverter";
 
-const Homepage = () => {
+export default function Homepage() {
   return (
-    <div className="min-h-screen bg-white text-black flex flex-col">
-      <Navbar />
-      <main className="flex-grow">
-        <Heading selectedConverter={null} />
-        <Dropbox />
-        <Features />
-        <FileConverter />
-      </main>
-      <Footer />
-    </div>
+    <Layout>
+      <Heading showSculpture />
+      <Dropbox />
+      <Features />
+      <FileConverters />
+    </Layout>
   );
-};
-
-export default Homepage;
+}

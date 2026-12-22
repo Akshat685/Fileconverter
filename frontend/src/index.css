@@ -1,16 +1,223 @@
 @import "tailwindcss";
+@import "@fontsource-variable/space-grotesk";
+@import "@fontsource-variable/dm-sans";
+@import "@fontsource-variable/jetbrains-mono";
 
+@custom-variant dark (&:where(.dark, .dark *));
 
-.converter-wrapper {
-    background-color: #3c3c3c;
-    background-image: linear-gradient(45deg, rgba(0, 0, 0, .06) 25%, transparent 0), linear-gradient(-45deg, rgba(0, 0, 0, .06) 25%, transparent 0), linear-gradient(45deg, transparent 75%, rgba(0, 0, 0, .06) 0), linear-gradient(-45deg, transparent 75%, rgba(0, 0, 0, .06) 0);
-    background-size: 24px 24px;
-    background-position: 0 0, 0 12px, 12px -12px, -12px 0;
-    width: 800px;
-    
-    }
+@theme {
+  --font-display: "Space Grotesk Variable", "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans Variable", "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-.dropboxfoot {
-  margin-top: 0.5rem; /* Reduce margin if too much space */
-  font-size: 0.875rem; /* Ensure consistent font size */
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-surface-subtle: var(--bg-surface-subtle);
+  --color-surface-elevated: var(--bg-surface-elevated);
+  --color-ink: var(--text-primary);
+  --color-ink-secondary: var(--text-secondary);
+  --color-ink-muted: var(--text-muted);
+  --color-line: var(--border-default);
+  --color-line-strong: var(--border-strong);
+  --color-accent: var(--accent-primary);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-ink: var(--accent-ink);
+  --color-ok: var(--status-success);
+  --color-ok-soft: var(--status-success-soft);
+  --color-warn: var(--status-warning);
+  --color-warn-soft: var(--status-warning-soft);
+  --color-err: var(--status-error);
+  --color-err-soft: var(--status-error-soft);
+  --color-info: var(--status-info);
+  --color-info-soft: var(--status-info-soft);
+}
+
+:root {
+  color-scheme: light;
+  --bg-canvas: #faf9f6;
+  --bg-surface: #ffffff;
+  --bg-surface-subtle: #f3f1ec;
+  --bg-surface-elevated: #ffffff;
+  --text-primary: #141413;
+  --text-secondary: #434039;
+  --text-muted: #635e54;
+  --border-default: #e4e0d6;
+  --border-strong: #c9c3b6;
+  --accent-primary: #c83222;
+  --accent-hover: #a8271a;
+  --accent-soft: #fbeef0;
+  --accent-ink: #b1291b;
+  --status-success: #157347;
+  --status-success-soft: #ebf7f0;
+  --status-warning: #924c04;
+  --status-warning-soft: #fef5e7;
+  --status-error: #b42318;
+  --status-error-soft: #fef0ee;
+  --status-info: #1e4e8c;
+  --status-info-soft: #eef4fc;
+  --grid-dot: rgba(20, 20, 19, 0.085);
+  --shadow-card: 0 1px 2px rgba(20, 20, 19, 0.04), 0 12px 32px -12px rgba(20, 20, 19, 0.08);
+  --shadow-popover: 0 4px 12px rgba(20, 20, 19, 0.08), 0 20px 48px -12px rgba(20, 20, 19, 0.16);
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+}
+
+.dark {
+  color-scheme: dark;
+  --bg-canvas: #0e0e0d;
+  --bg-surface: #161614;
+  --bg-surface-subtle: #1e1d1a;
+  --bg-surface-elevated: #22211e;
+  --text-primary: #f4f3ef;
+  --text-secondary: #cbc6bc;
+  --text-muted: #9e998f;
+  --border-default: #292823;
+  --border-strong: #3f3d36;
+  --accent-primary: #d93f2e;
+  --accent-hover: #ea5140;
+  --accent-soft: rgba(217, 63, 46, 0.14);
+  --accent-ink: #f47868;
+  --status-success: #4cc38a;
+  --status-success-soft: rgba(76, 195, 138, 0.14);
+  --status-warning: #f0b14c;
+  --status-warning-soft: rgba(240, 177, 76, 0.14);
+  --status-error: #f97066;
+  --status-error-soft: rgba(249, 112, 102, 0.14);
+  --status-info: #78a9f5;
+  --status-info-soft: rgba(120, 169, 245, 0.14);
+  --grid-dot: rgba(244, 243, 239, 0.075);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 16px 40px -16px rgba(0, 0, 0, 0.55);
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.5), 0 24px 56px -12px rgba(0, 0, 0, 0.7);
+}
+
+@layer base {
+  html {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
+  }
+
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    min-height: 100svh;
+    overflow-x: clip;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.025em;
+  }
+
+  button, a, [role="button"] {
+    touch-action: manipulation;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--accent-ink);
+  }
+}
+
+.studio-grid {
+  background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.studio-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--shadow-card);
+}
+
+.studio-popover {
+  background-color: var(--bg-surface-elevated);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--shadow-popover);
+}
+
+.safe-pb {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
+}
+
+@keyframes shimmer-line {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(200%);
+  }
+}
+
+.progress-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(200, 50, 34, 0.28),
+    transparent
+  );
+  animation: shimmer-line 1.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes fade-up-fallback {
+  from {
+    opacity: 0.99;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@view-transition {
+  navigation: auto;
+}
+
+::view-transition-old(root) {
+  animation: vt-fade-out 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+::view-transition-new(root) {
+  animation: vt-fade-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes vt-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes vt-fade-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .progress-shimmer::after {
+    animation: none !important;
+  }
 }

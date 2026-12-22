@@ -1,33 +1,40 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Converter</title>
-    <meta name="description" content="A powerful and free online tool to convert files, images, documents, audio, and video." />
-
-    <!-- Google Identity Services (NEW for Auth) -->
-    <script src="https://accounts.google.com/gsi/client" async defer></script>
-
-    <!-- Google API loader (for Picker only) -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Convertio.info — Precision Online File Converter</title>
+    <meta
+      name="description"
+      content="Convert images, PDFs, documents, audio, video, and archives directly in your browser. Fast, private, and free — up to 5 files (100 MB each) per batch."
+    />
+    <meta property="og:title" content="Convertio.info — Precision Online File Converter" />
+    <meta
+      property="og:description"
+      content="Fast, private online file converter for images, PDFs, documents, audio, video, and archives."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="theme-color" content="#FAF9F6" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0E0E0D" media="(prefers-color-scheme: dark)" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23C83222'/%3E%3Cpath d='M9 12h9l-2.5-2.5M23 20h-9l2.5 2.5' fill='none' stroke='%23FFFFFF' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
     <script>
-    window.onApiLoad = function () {
-      console.log("Google API script loaded");
-    };
-    window.onerror = function (msg, url, lineNo, columnNo, error) {
-      if (url.includes("apis.google.com")) {
-        console.error("Failed to load Google API script:", msg, error);
-      }
-    };
-  </script>
-    <script src="https://apis.google.com/js/api.js?onload=onApiLoad" async
-      onerror="console.error('Failed to load Google API script')"></script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('convertio-theme');
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var theme = stored === 'dark' || stored === 'light' ? stored : prefersDark ? 'dark' : 'light';
+          if (theme === 'dark') document.documentElement.classList.add('dark');
+        } catch (e) {}
+      })();
+    </script>
   </head>
-
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
-
 </html>

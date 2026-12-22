@@ -1,718 +1,1103 @@
-import React, { useEffect, useRef, useState } from "react";
-import { FaFolderOpen, FaDropbox, FaGoogleDrive } from "react-icons/fa";
-import { FiArrowRight, FiDownload } from "react-icons/fi";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import {
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  ChevronDown,
+  Download,
+  File as FileIcon,
+  FileArchive,
+  FileAudio,
+  FileImage,
+  FileText,
+  FileVideo,
+  FolderOpen,
+  Loader2,
+  Trash2,
+  UploadCloud,
+  X,
+} from "lucide-react";
+import {
+  ACCEPTED_EXTENSIONS,
+  COMPRESSIBLE_FORMATS,
+  CONVERSION_TIMEOUT_MS,
+  FORMAT_OPTIONS,
+  MAX_FILE_SIZE_BYTES,
+  MAX_FILE_SIZE_MB,
+  MAX_FILES,
+  QUALITY_MAP,
+  formatBytes,
+  getCurrentFormatOptions,
+  getFormatSection,
+  getSectionSubKeys,
+} from "../data/formats";
+import { ensureDropboxSdk, ensureGooglePickerSdk, getGoogleWindow } from "../lib/cloudPickers";
+import { MOTION_DURATION, MOTION_EASE } from "../lib/motion";
+import { cn } from "../lib/cn";
+import type {
+  ConvertedFile,
+  DropboxChosenFile,
+  FileItem,
+  FormatSectionKey,
+  GooglePickerData,
+  GoogleTokenResponse,
+} from "../types/converter";
 
-declare global {
-  interface Window {
-    Dropbox: any;
-    gapi: any;
-    google: any;
-    onApiLoad?: () => void;
+interface DropboxProps {
+  defaultTargetHint?: string;
+}
+
+function FileCategoryIcon({ section }: { section: FormatSectionKey }) {
+  switch (section) {
+    case "audio":
+      return <FileAudio className="h-4.5 w-4.5" aria-hidden="true" />;
+    case "video":
+      return <FileVideo className="h-4.5 w-4.5" aria-hidden="true" />;
+    case "image":
+      return <FileImage className="h-4.5 w-4.5" aria-hidden="true" />;
+    case "archive":
+      return <FileArchive className="h-4.5 w-4.5" aria-hidden="true" />;
+    case "pdfs":
+    case "document":
+      return <FileText className="h-4.5 w-4.5" aria-hidden="true" />;
+    default:
+      return <FileIcon className="h-4.5 w-4.5" aria-hidden="true" />;
   }
 }
 
-interface FileItem {
-  file: File;
-  showMenu: boolean;
-  section: keyof FormatOptions;
-  selectedFormat: string;
-  source?: string;
-  url?: string;
-  id: string;
+function DropboxMark() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M6 2L12 6L6 10L0 6L6 2ZM18 2L24 6L18 10L12 6L18 2ZM0 14L6 10L12 14L6 18L0 14ZM18 10L24 14L18 18L12 14L18 10ZM6 19.3L12 15.3L18 19.3L12 23.3L6 19.3Z" />
+    </svg>
+  );
+}
+
+function GoogleDriveMark() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M8.5 3.5H15.5L22 14.8H15L8.5 3.5Z" fill="currentColor" fillOpacity="0.88" />
+      <path d="M2 14.8L5.5 8.8L12 20H5L2 14.8Z" fill="currentColor" fillOpacity="0.62" />
+      <path d="M9.5 14.8H22L19 20H6.5L9.5 14.8Z" fill="currentColor" fillOpacity="0.42" />
+    </svg>
+  );
+}
+
+function formatSubSectionLabel(sub: string): string {
+  return sub
+    .split("_")
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function tryMatchDefaultFormat(section: FormatSectionKey, hint?: string): {
   selectedSubSection?: string;
-  selectedQuality?: number;
+  selectedFormat: string;
+} {
+  if (!hint) return { selectedFormat: "" };
+  const target = hint.toUpperCase();
+  const options = FORMAT_OPTIONS[section];
+
+  if (Array.isArray(options)) {
+    if (options.includes(target)) {
+      return { selectedSubSection: section, selectedFormat: `${section}:${target}` };
+    }
+    return { selectedFormat: "" };
+  }
+
+  for (const [sub, list] of Object.entries(options)) {
+    if (list.includes(target)) {
+      return { selectedSubSection: sub, selectedFormat: `${sub}:${target}` };
+    }
+  }
+  return { selectedFormat: "" };
 }
 
-interface FormatOptions {
-  image: {
-    image: string[];
-    compressor: string[];
-    pdf: string[];
-  };
-  pdfs: {
-    document: string[];
-    compressor: string[];
-    pdf_to_image: string[];
-  };
-  audio: {
-    audio: string[];
-  };
-  video: {
-    video: string[];
-  };
-  document: string[];
-  archive: string[];
-  ebook: string[];
-}
-
-interface ConvertedFile {
-  name: string;
-  url: string;
-  loading: boolean;
-  converting: boolean;
-  originalId: string;
-}
-
-const COMPRESSIBLE_FORMATS = ["jpg", "jpeg", "png", "gif", "svg", "pdf"];
-
-export default function Dropbox() {
+export default function Dropbox({ defaultTargetHint }: DropboxProps) {
   const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
   const GOOGLE_API_KEY = import.meta.env.VITE_GOOGLE_API_KEY || "";
   const DROPBOX_APP_KEY = import.meta.env.VITE_DROPBOX_APP_KEY || "";
-
+  const API_URL = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const pickerLoaded = useRef(false);
+  const queueContainerRef = useRef<HTMLDivElement>(null);
+  const convertedUrlsRef = useRef<Set<string>>(new Set());
+
   const [selectedFiles, setSelectedFiles] = useState<FileItem[]>([]);
-  const [isConverting, setIsConverting] = useState(false);
   const [convertedFiles, setConvertedFiles] = useState<ConvertedFile[]>([]);
+  const [isConverting, setIsConverting] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [cloudLoading, setCloudLoading] = useState<"dropbox" | "google" | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [isPickerReady, setIsPickerReady] = useState(false);
+  const [compressErrors, setCompressErrors] = useState<Record<string, string>>({});
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [statusAnnouncement, setStatusAnnouncement] = useState("");
 
+  // Revoke any object URLs on unmount to avoid memory leaks
   useEffect(() => {
-    const loadGapiAndGis = async () => {
-      const loadScript = (src: string, id?: string, attr?: { [key: string]: string }) => {
-        return new Promise((resolve, reject) => {
-          if (document.querySelector(`script[src="${src}"]`)) {
-            resolve(true);
-            return;
-          }
-          const script = document.createElement("script");
-          script.src = src;
-          script.async = true;
-          if (id) script.id = id;
-          if (attr) Object.entries(attr).forEach(([key, value]) => script.setAttribute(key, value));
-          script.onload = () => resolve(true);
-          script.onerror = () => reject(new Error(`Failed to load script: ${src}`));
-          document.body.appendChild(script);
-        });
-      };
+    const urls = convertedUrlsRef.current;
+    return () => {
+      urls.forEach((url) => URL.revokeObjectURL(url));
+      urls.clear();
+    };
+  }, []);
 
-      try {
-        await loadScript("https://apis.google.com/js/api.js");
-        await loadScript("https://accounts.google.com/gsi/client");
-        await loadScript("https://www.dropbox.com/static/api/2/dropins.js", "dropboxjs", {
-          "data-app-key": DROPBOX_APP_KEY,
-        });
-
-        window.gapi.load("client:picker", async () => {
-          try {
-            await window.gapi.client.init({
-              apiKey: GOOGLE_API_KEY,
-              discoveryDocs: ["https://www.googleapis.com/discovery/v1/apis/drive/v3/rest"],
-            });
-            pickerLoaded.current = true;
-            setIsPickerReady(true);
-            console.log("Google API client initialized");
-          } catch (err) {
-            console.error("Failed to init gapi client:", err);
-            setErrorMessage("Failed to initialize Google API client.");
-          }
-        });
-      } catch (err) {
-        console.error("Script loading error:", err);
-        setErrorMessage("Failed to load required scripts. Please refresh and try again.");
+  // Close open format menus on click outside or Escape
+  useEffect(() => {
+    const handleOutside = (event: MouseEvent) => {
+      if (
+        queueContainerRef.current &&
+        !queueContainerRef.current.contains(event.target as Node)
+      ) {
+        setSelectedFiles((prev) =>
+          prev.some((item) => item.showMenu) ? prev.map((item) => ({ ...item, showMenu: false })) : prev
+        );
       }
     };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setSelectedFiles((prev) =>
+          prev.some((item) => item.showMenu) ? prev.map((item) => ({ ...item, showMenu: false })) : prev
+        );
+        setConfirmClear(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, []);
 
-    loadGapiAndGis();
-  }, [GOOGLE_API_KEY, DROPBOX_APP_KEY]);
-
-  const getFormatSection = (ext: string): keyof FormatOptions => {
-    ext = ext.toLowerCase();
-    if (ext === "pdf") return "pdfs";
-    if (["bmp", "eps", "gif", "ico", "png", "svg", "tga", "tiff", "wbmp", "webp", "jpg", "jpeg"].includes(ext))
-      return "image";
-    if (["doc", "docx", "txt", "rtf", "odt", "html", "ppt", "pptx", "xlsx"].includes(ext)) return "document";
-    if (["mp3", "wav", "aac", "flac", "ogg", "opus", "wma", "aiff", "m4v", "mmf", "3g2"].includes(ext))
-      return "audio";
-    if (["mp4", "avi", "mov", "webm", "mkv", "flv", "wmv", "3gp", "mpg", "ogv"].includes(ext)) return "video";
-    if (["zip", "7z"].includes(ext)) return "archive";
-    return "image";
-  };
-
-  const formatOptions: FormatOptions = {
-    image: {
-      image: ["GIF", "JPG", "PNG", "TIFF", "WEBP"],
-      compressor: ["High Quality", "Medium Quality", "Low Quality"],
-      pdf: ["PDF"],
-    },
-    pdfs: {
-      document: ["DOCX", "TXT", "RTF", "ODT"],
-      compressor: ["High Quality", "Medium Quality", "Low Quality"],
-      pdf_to_image: ["JPG", "PNG", "GIF"],
-    },
-    audio: {
-      audio: ["FLAC", "OGG", "OPUS", "WAV"],
-    },
-    video: {
-      video: ["AVI", "FLV"],
-    },
-    document: ["DOCX", "PDF", "TXT", "RTF", "ODT"],
-    archive: ["ZIP", "7Z"],
-    ebook: []
-  };
-
-  const [compressError, setCompressError] = useState<{ [id: string]: string }>({});
-
-  const handleGoogleDriveUpload = () => {
-    if (!isPickerReady) {
-      setErrorMessage("Google Picker is not ready. Please wait a moment and try again.");
-      return;
-    }
-    triggerGoogleSignIn();
-  };
-
-  const triggerGoogleSignIn = () => {
-    if (!window.google?.accounts?.oauth2) {
-      setErrorMessage("Google Identity Services not loaded. Please try again.");
-      return;
-    }
-
-    const tokenClient = window.google.accounts.oauth2.initTokenClient({
-      client_id: GOOGLE_CLIENT_ID,
-      scope: "https://www.googleapis.com/auth/drive.readonly",
-      callback: (response: any) => {
-        if (response?.access_token) {
-          console.log("Received access token:", response.access_token);
-          createGooglePicker(response.access_token);
-        } else {
-          console.error("No access token returned:", response);
-          setErrorMessage("Google Sign-in failed: No access token received.");
-        }
-      },
+  const revokeConvertedUrls = useCallback((items: ConvertedFile[]) => {
+    items.forEach((item) => {
+      if (item.url) {
+        URL.revokeObjectURL(item.url);
+        convertedUrlsRef.current.delete(item.url);
+      }
     });
+  }, []);
 
-    tokenClient.requestAccessToken();
-  };
+  const appendFiles = useCallback(
+    (incoming: Array<{ file: File; source: FileItem["source"]; sourceUrl?: string }>) => {
+      if (incoming.length === 0) return;
 
-  const createGooglePicker = (token: string) => {
-    if (pickerLoaded.current && window.google?.picker && typeof window.google.picker.PickerBuilder === "function") {
-      try {
-        const view = new window.google.picker.View(window.google.picker.ViewId.DOCS);
-        const picker = new window.google.picker.PickerBuilder()
-          .addView(view)
-          .setOAuthToken(token)
-          .setDeveloperKey(GOOGLE_API_KEY)
-          .setOrigin(window.location.origin)
-          .setCallback((data: any) => handlePickerResponse(data, token))
-          .build();
-        picker.setVisible(true);
-      } catch (err) {
-        console.error("Failed to create Google Picker:", err);
-        setErrorMessage("Failed to initialize Google Picker. Please try again.");
+      const oversized = incoming.find((entry) => entry.file.size > MAX_FILE_SIZE_BYTES);
+      if (oversized) {
+        setErrorMessage(
+          `"${oversized.file.name}" exceeds the ${MAX_FILE_SIZE_MB} MB per-file limit.`
+        );
+        return;
       }
-    } else {
-      setErrorMessage("Google Picker API not loaded. Please try again.");
+
+      setSelectedFiles((prev) => {
+        if (prev.length + incoming.length > MAX_FILES) {
+          setErrorMessage(`Maximum ${MAX_FILES} files allowed per batch.`);
+          return prev;
+        }
+
+        const mapped: FileItem[] = incoming.map(({ file, source, sourceUrl }) => {
+          const ext = file.name.split(".").pop()?.toLowerCase() || "";
+          const section = getFormatSection(ext);
+          const prefill = tryMatchDefaultFormat(section, defaultTargetHint);
+          return {
+            id: `${file.name}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
+            file,
+            source,
+            sourceUrl,
+            section,
+            selectedSubSection: prefill.selectedSubSection,
+            selectedFormat: prefill.selectedFormat,
+            showMenu: false,
+          };
+        });
+
+        setConvertedFiles((old) => {
+          revokeConvertedUrls(old);
+          return [];
+        });
+        setErrorMessage(null);
+        setConfirmClear(false);
+        setStatusAnnouncement(`Added ${mapped.length} file${mapped.length > 1 ? "s" : ""} to the queue.`);
+        return [...prev, ...mapped];
+      });
+    },
+    [defaultTargetHint, revokeConvertedUrls]
+  );
+
+  const handleLocalFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = event.target.files;
+    if (files && files.length > 0) {
+      appendFiles(Array.from(files).map((file) => ({ file, source: "local" as const })));
+      event.target.value = "";
     }
   };
 
-  const handlePickerResponse = async (data: any, token: string) => {
-    if (data.action === window.google.picker.Action.PICKED) {
-      const docs = data.docs;
-      if (selectedFiles.length + docs.length > 5) {
-        setErrorMessage("Maximum 5 files allowed.");
-        return;
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    if (!isDragOver) setIsDragOver(true);
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    if (event.currentTarget.contains(event.relatedTarget as Node)) return;
+    setIsDragOver(false);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDragOver(false);
+    const files = event.dataTransfer?.files;
+    if (files && files.length > 0) {
+      appendFiles(Array.from(files).map((file) => ({ file, source: "local" as const })));
+    }
+  };
+
+  const handleDropboxUpload = async () => {
+    setErrorMessage(null);
+    setCloudLoading("dropbox");
+    try {
+      await ensureDropboxSdk(DROPBOX_APP_KEY);
+      const win = getGoogleWindow();
+      if (!win.Dropbox) {
+        throw new Error("Dropbox chooser is unavailable.");
       }
 
-      if (!token) {
-        setErrorMessage("Access token missing. Please sign in again.");
-        triggerGoogleSignIn();
-        return;
-      }
-
-      const newFiles = await Promise.all(
-        docs.map(async (doc: any) => {
+      win.Dropbox.choose({
+        linkType: "direct",
+        multiselect: true,
+        extensions: ACCEPTED_EXTENSIONS,
+        success: async (files: DropboxChosenFile[]) => {
           try {
+            const fetched = await Promise.all(
+              files.map(async (entry) => {
+                const response = await fetch(entry.link);
+                if (!response.ok) throw new Error(`Failed to fetch ${entry.name}`);
+                const blob = await response.blob();
+                return {
+                  file: new File([blob], entry.name, { type: blob.type }),
+                  source: "dropbox" as const,
+                  sourceUrl: entry.link,
+                };
+              })
+            );
+            appendFiles(fetched);
+          } catch (err) {
+            setErrorMessage(
+              err instanceof Error ? err.message : "Failed to load selected files from Dropbox."
+            );
+          } finally {
+            setCloudLoading(null);
+          }
+        },
+        cancel: () => setCloudLoading(null),
+        error: () => {
+          setErrorMessage("Failed to load files from Dropbox.");
+          setCloudLoading(null);
+        },
+      });
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Unable to connect to Dropbox."
+      );
+      setCloudLoading(null);
+    }
+  };
+
+  const handlePickerResponse = useCallback(
+    async (data: GooglePickerData, token: string) => {
+      const win = getGoogleWindow();
+      if (data.action !== win.google?.picker?.Action.PICKED) {
+        setCloudLoading(null);
+        return;
+      }
+
+      try {
+        const fetched = await Promise.all(
+          data.docs.map(async (doc) => {
             const response = await fetch(
-              `https://www.googleapis.com/drive/v3/files/${doc.id}?alt=media`,
-              {
-                headers: { Authorization: `Bearer ${token}` },
-              }
+              `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(doc.id)}?alt=media`,
+              { headers: { Authorization: `Bearer ${token}` } }
             );
             if (!response.ok) {
-              const errorData = await response.json();
-              console.error("API error details:", errorData);
-              if (response.status === 401) {
-                setErrorMessage("Unauthorized access. Please sign in again.");
-                triggerGoogleSignIn();
-                return null;
-              }
-              throw new Error(`Failed to fetch file: ${response.status}, ${errorData.error?.message}`);
+              throw new Error(`Could not retrieve "${doc.name}" from Google Drive (${response.status}).`);
             }
             const blob = await response.blob();
-            const ext = doc.name.split(".").pop()?.toLowerCase() || "bin";
-            const section = getFormatSection(ext);
             return {
               file: new File([blob], doc.name, { type: blob.type }),
-              showMenu: false,
-              section: section as keyof FormatOptions,
-              selectedFormat: "",
-              source: "google",
-              url: doc.url,
-              id: `${doc.name}_${Date.now()}_${Math.random().toString(36).substring(2, 15)}`,
+              source: "google" as const,
+              sourceUrl: doc.url,
             };
-          } catch (err) {
-            console.error("Failed to fetch Google Drive file", doc.name, err);
-            return null;
-          }
-        })
-      );
-
-      const validFiles = newFiles.filter((f): f is FileItem => f !== null);
-      setSelectedFiles((prev) => [...prev, ...validFiles]);
-      setConvertedFiles([]);
-      setErrorMessage(null);
-    }
-  };
-
-  const handleLocalFileClick = () => fileInputRef.current?.click();
-
-  const handleLocalFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (files && files.length > 0) {
-      if (selectedFiles.length + files.length > 5) {
-        setErrorMessage("Maximum 5 files allowed.");
-        return;
-      }
-      const newFiles = Array.from(files).map((f) => {
-        const ext = f.name.split(".").pop()?.toLowerCase() || "";
-        const section = getFormatSection(ext);
-        return {
-          file: f,
-          showMenu: false,
-          section: section as keyof FormatOptions,
-          selectedFormat: "",
-          source: "local",
-          id: `${f.name}_${Date.now()}_${Math.random().toString(36).substring(2, 15)}`,
-        };
-      });
-      setSelectedFiles((prev) => [...prev, ...newFiles]);
-      setConvertedFiles([]);
-      setErrorMessage(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-    }
-  };
-
-  const handleDropboxUpload = () => {
-    if (!window.Dropbox) {
-      setErrorMessage("Dropbox SDK not loaded. Please ensure the Dropbox script is included.");
-      return;
-    }
-    window.Dropbox.choose({
-      linkType: "direct",
-      multiselect: true,
-      extensions: [
-        ".mp3", ".wav", ".aac", ".flac", ".ogg", ".opus", ".wma", ".aiff", ".m4v", ".mmf", ".3g2",
-        ".mp4", ".avi", ".mov", ".webm", ".mkv", ".flv", ".wmv", ".3gp", ".mpg", ".ogv",
-        ".png", ".jpg", ".jpeg", ".webp", ".svg", ".bmp", ".gif", ".ico", ".tga", ".tiff", ".wbmp",
-        ".pdf", ".doc", ".docx", ".txt", ".rtf", ".odt", ".html", ".ppt", ".pptx", ".xlsx",
-        ".zip", ".7z",
-        ".epub", ".mobi", ".azw3", ".fb2", ".lit", ".lrf", ".pdb", ".tcr",
-      ],
-      success: async (files: any[]) => {
-        if (selectedFiles.length + files.length > 5) {
-          setErrorMessage("Maximum 5 files allowed.");
-          return;
-        }
-        const newFiles = await Promise.all(
-          files.map(async (f) => {
-            try {
-              const response = await fetch(f.link);
-              if (!response.ok) throw new Error(`Failed to fetch Dropbox file: ${f.name}`);
-              const blob = await response.blob();
-              const ext = f.name.split(".").pop()?.toLowerCase() || "";
-              const section = getFormatSection(ext);
-              return {
-                file: new File([blob], f.name, { type: blob.type }),
-                showMenu: false,
-                section: section as keyof FormatOptions,
-                selectedFormat: "",
-                source: "dropbox",
-                url: f.link,
-                id: `${f.name}_${Date.now()}_${Math.random().toString(36).substring(2, 15)}`,
-                selectedSubSection: undefined,
-              } as FileItem;
-            } catch (err) {
-              console.error(`Error fetching Dropbox file ${f.name}:`, err);
-              return null;
-            }
           })
         );
-        const validFiles = newFiles.filter((f): f is FileItem => f !== null);
-        setSelectedFiles((prev) => [...prev, ...validFiles]);
-        setConvertedFiles([]);
-        setErrorMessage(null);
-      },
-      error: (err: any) => {
-        console.error("Dropbox picker error:", err);
-        setErrorMessage("Failed to load files from Dropbox.");
-      },
-    });
+        appendFiles(fetched);
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : "Failed to import files from Google Drive."
+        );
+      } finally {
+        setCloudLoading(null);
+      }
+    },
+    [appendFiles]
+  );
+
+  const handleGoogleDriveUpload = async () => {
+    setErrorMessage(null);
+    if (!GOOGLE_CLIENT_ID) {
+      setErrorMessage("Google Drive integration is not configured (missing VITE_GOOGLE_CLIENT_ID).");
+      return;
+    }
+
+    setCloudLoading("google");
+    try {
+      await ensureGooglePickerSdk(GOOGLE_API_KEY);
+      const win = getGoogleWindow();
+      const oauth2 = win.google?.accounts?.oauth2;
+      const pickerApi = win.google?.picker;
+
+      if (!oauth2 || !pickerApi) {
+        throw new Error("Google Drive picker is unavailable in this browser.");
+      }
+
+      const tokenClient = oauth2.initTokenClient({
+        client_id: GOOGLE_CLIENT_ID,
+        scope: "https://www.googleapis.com/auth/drive.readonly",
+        callback: (response: GoogleTokenResponse) => {
+          if (!response?.access_token) {
+            setErrorMessage("Google sign-in did not return access permission.");
+            setCloudLoading(null);
+            return;
+          }
+          try {
+            const view = new pickerApi.View(pickerApi.ViewId.DOCS);
+            const picker = new pickerApi.PickerBuilder()
+              .addView(view)
+              .setOAuthToken(response.access_token)
+              .setDeveloperKey(GOOGLE_API_KEY)
+              .setOrigin(window.location.origin)
+              .setCallback((data) => handlePickerResponse(data, response.access_token!))
+              .build();
+            picker.setVisible(true);
+          } catch {
+            setErrorMessage("Failed to open Google Drive Picker.");
+            setCloudLoading(null);
+          }
+        },
+      });
+
+      tokenClient.requestAccessToken();
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Unable to initialize Google Drive picker."
+      );
+      setCloudLoading(null);
+    }
   };
 
-  const toggleMenu = (index: number) => {
-    setCompressError({});
+  const toggleMenu = (id: string) => {
+    setCompressErrors({});
     setSelectedFiles((prev) =>
-      prev.map((item, i) =>
-        i === index ? { ...item, showMenu: !item.showMenu } : { ...item, showMenu: false }
+      prev.map((item) =>
+        item.id === id ? { ...item, showMenu: !item.showMenu } : { ...item, showMenu: false }
       )
     );
   };
 
-
-
-  const selectSubSection = (index: number, subSection: string) => {
-    setCompressError({});
-    const updated = [...selectedFiles];
-    updated[index].selectedSubSection = subSection;
-    updated[index].selectedFormat = "";
-    if (subSection === "compressor") {
-      const ext = updated[index].file.name.split(".").pop()?.toLowerCase() || "";
-      if (!COMPRESSIBLE_FORMATS.includes(ext)) {
-        setCompressError((err) => ({
-          ...err,
-          [updated[index].id]: "Compression is only supported for JPG, PNG, GIF, SVG, or PDF files.",
-        }));
-      }
-      updated[index].selectedQuality = undefined;
-    }
-    setSelectedFiles(updated);
+  const selectSubSection = (id: string, subSection: string) => {
+    setCompressErrors({});
+    setSelectedFiles((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        if (subSection === "compressor") {
+          const ext = item.file.name.split(".").pop()?.toLowerCase() || "";
+          if (!COMPRESSIBLE_FORMATS.includes(ext as (typeof COMPRESSIBLE_FORMATS)[number])) {
+            setCompressErrors((errs) => ({
+              ...errs,
+              [id]: "Compression is only supported for JPG, PNG, GIF, SVG, or PDF files.",
+            }));
+          }
+        }
+        return {
+          ...item,
+          selectedSubSection: subSection,
+          selectedFormat: "",
+          selectedQuality: undefined,
+        };
+      })
+    );
   };
 
-  const selectFormat = (index: number, format: string, subSection: string) => {
-    setCompressError({});
-    const ext = selectedFiles[index].file.name.split(".").pop()?.toLowerCase() ?? "";
-    if (subSection === "compressor" && !COMPRESSIBLE_FORMATS.includes(ext)) {
-      setCompressError((err) => ({
-        ...err,
-        [selectedFiles[index].id]: "Compression is only supported for JPG, PNG, GIF, SVG, or PDF files.",
+  const selectFormat = (id: string, format: string, subSection: string) => {
+    const target = selectedFiles.find((item) => item.id === id);
+    if (!target) return;
+    const ext = target.file.name.split(".").pop()?.toLowerCase() || "";
+    if (
+      subSection === "compressor" &&
+      !COMPRESSIBLE_FORMATS.includes(ext as (typeof COMPRESSIBLE_FORMATS)[number])
+    ) {
+      setCompressErrors((errs) => ({
+        ...errs,
+        [id]: "Compression is only supported for JPG, PNG, GIF, SVG, or PDF files.",
       }));
       return;
     }
-    const updated = [...selectedFiles];
-    updated[index].selectedFormat = `${subSection}:${format}`;
-    updated[index].showMenu = false;
-    if (subSection === "compressor") {
-      const qualityMap: { [key: string]: number } = {
-        "Quality 90%": 90,
-        "Quality 70%": 70,
-        "Quality 50%": 50,
-        "High Quality": 80,
-        "Medium Quality": 60,
-        "Low Quality": 40,
-      };
-      updated[index].selectedQuality = qualityMap[format] || 80;
-    }
-    setSelectedFiles(updated);
+
+    setCompressErrors({});
+    setErrorMessage(null);
+    setSelectedFiles((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              selectedSubSection: subSection,
+              selectedFormat: `${subSection}:${format}`,
+              selectedQuality: subSection === "compressor" ? QUALITY_MAP[format] || 80 : undefined,
+              showMenu: false,
+            }
+          : item
+      )
+    );
+  };
+
+  const removeFile = (id: string) => {
+    setSelectedFiles((prev) => prev.filter((item) => item.id !== id));
+    setConvertedFiles((prev) => {
+      const removed = prev.filter((item) => item.originalId === id);
+      revokeConvertedUrls(removed);
+      return prev.filter((item) => item.originalId !== id);
+    });
+    setCompressErrors((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setErrorMessage(null);
+  };
+
+  const clearQueue = () => {
+    revokeConvertedUrls(convertedFiles);
+    setSelectedFiles([]);
+    setConvertedFiles([]);
+    setCompressErrors({});
+    setErrorMessage(null);
+    setConfirmClear(false);
+    setStatusAnnouncement("Queue cleared.");
   };
 
   const handleConvert = async () => {
     if (isConverting) return;
+    if (!API_URL) {
+      setErrorMessage("Conversion server URL is not configured (missing VITE_API_URL).");
+      return;
+    }
     if (selectedFiles.length === 0) {
-      setErrorMessage("No files selected for conversion.");
+      setErrorMessage("Add at least one file before converting.");
+      return;
+    }
+    if (selectedFiles.some((item) => item.section === "ebook")) {
+      setErrorMessage(
+        "Ebook conversions require desktop Calibre and are currently unavailable on the hosted server."
+      );
       return;
     }
     if (selectedFiles.some((item) => !item.selectedFormat)) {
-      setErrorMessage("Please select a format for all files.");
+      setErrorMessage("Choose an output format for every file in the queue.");
       return;
     }
-    if (selectedFiles.length > 5) {
-      setErrorMessage("Maximum 5 files allowed.");
-      return;
-    }
-    const formData = new FormData();
-    const formats = selectedFiles.map((item) => {
-      const [subSection, target] = item.selectedFormat.split(":");
-      let type: string = item.section;
-      if (subSection === "compressor") type = "compressor";
-      const ext = item.file.name.split(".").pop()?.toLowerCase() ?? "";
-      if (subSection === "compressor" && !COMPRESSIBLE_FORMATS.includes(ext)) {
-        setErrorMessage("Compression is only supported for JPG, PNG, GIF, SVG, or PDF files.");
-        throw new Error("Compressor format not supported.");
-      }
-      let q: number | undefined;
-      if (subSection === "compressor") {
-        q = item.selectedQuality;
-        if (!q) {
-          setErrorMessage("Choose a quality for compression.");
-          throw new Error("No quality chosen for compression.");
-        }
-      }
-      return {
-        name: item.file.name,
-        target: subSection === "compressor" ? ext : (target?.toLowerCase() || ""),
-        type,
-        subSection,
-        id: item.id,
-        quality: q,
-      };
-    });
 
+    let formats: Array<{
+      name: string;
+      target: string;
+      type: string;
+      subSection: string;
+      id: string;
+      quality?: number;
+    }>;
+
+    try {
+      formats = selectedFiles.map((item) => {
+        const [subSection, targetLabel] = item.selectedFormat.split(":");
+        const ext = item.file.name.split(".").pop()?.toLowerCase() || "";
+        const isCompressor = subSection === "compressor";
+
+        if (
+          isCompressor &&
+          !COMPRESSIBLE_FORMATS.includes(ext as (typeof COMPRESSIBLE_FORMATS)[number])
+        ) {
+          throw new Error("Compression is only supported for JPG, PNG, GIF, SVG, or PDF files.");
+        }
+        if (isCompressor && !item.selectedQuality) {
+          throw new Error(`Select a compression quality preset for "${item.file.name}".`);
+        }
+
+        return {
+          name: item.file.name,
+          target: isCompressor ? ext : targetLabel?.toLowerCase() || "",
+          type: isCompressor ? "compressor" : item.section,
+          subSection,
+          id: item.id,
+          quality: isCompressor ? item.selectedQuality : undefined,
+        };
+      });
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Invalid format selection.");
+      return;
+    }
+
+    const formData = new FormData();
+    selectedFiles.forEach((item) => formData.append("files", item.file));
+    formData.append("formats", JSON.stringify(formats));
+
+    revokeConvertedUrls(convertedFiles);
     setConvertedFiles(
       formats.map((format) => ({
+        originalId: format.id,
         name: format.name,
         url: "",
         loading: false,
         converting: true,
-        originalId: format.id,
       }))
     );
-    selectedFiles.forEach((item) => {
-      formData.append("files", item.file);
-    });
-    formData.append("formats", JSON.stringify(formats));
     setIsConverting(true);
     setErrorMessage(null);
+    setStatusAnnouncement(`Converting ${formats.length} file${formats.length > 1 ? "s" : ""}...`);
 
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => {
-        controller.abort(new Error("Conversion request timed out after 300 seconds"));
-      }, 300000);
+      const timeoutId = window.setTimeout(() => {
+        controller.abort(new Error("timeout"));
+      }, CONVERSION_TIMEOUT_MS);
 
-      const res = await fetch(`${import.meta.env.VITE_API_URL}/api/convert`, {
+      const res = await fetch(`${API_URL}/api/convert`, {
         method: "POST",
         body: formData,
         signal: controller.signal,
       });
-      clearTimeout(timeoutId);
+      window.clearTimeout(timeoutId);
+
       if (!res.ok) {
-        const errorData = await res.json();
-        throw new Error(errorData.error || `Conversion failed with status ${res.status}`);
+        let serverMsg = `Conversion failed with status ${res.status}.`;
+        try {
+          const errorData = (await res.json()) as { error?: string };
+          if (errorData.error) serverMsg = errorData.error;
+        } catch {
+          // Keep status message
+        }
+        throw new Error(serverMsg);
       }
-      const data = await res.json();
-      const converted = await Promise.all(
-        data.files.map(async (file: { name: string; path: string }, index: number) => {
+
+      const data = (await res.json()) as { files: Array<{ name: string; path: string }> };
+
+      const results = await Promise.all(
+        data.files.map(async (file, index): Promise<ConvertedFile | null> => {
           try {
-            const fileRes = await fetch(
-              `${import.meta.env.VITE_API_URL}${file.path}`
-            );
-            if (!fileRes.ok)
-              throw new Error(
-                `Failed to fetch converted file: ${file.name}, status: ${fileRes.status}`
-              );
+            const fileRes = await fetch(`${API_URL}${file.path}`);
+            if (!fileRes.ok) throw new Error(`Download fetch failed (${fileRes.status})`);
             const blob = await fileRes.blob();
-            const url = window.URL.createObjectURL(blob);
-            const originalId = formats[index].id;
-            return { name: file.name, url, loading: false, converting: false, originalId };
-          } catch (err) {
+            const url = URL.createObjectURL(blob);
+            convertedUrlsRef.current.add(url);
+            return {
+              originalId: formats[index].id,
+              name: file.name,
+              url,
+              size: blob.size,
+              loading: false,
+              converting: false,
+            };
+          } catch {
             return null;
           }
         })
       );
-      const validConverted = converted.filter((file): file is ConvertedFile => file !== null);
+
+      const validConverted = results.filter((entry): entry is ConvertedFile => entry !== null);
       setConvertedFiles(validConverted);
-      if (converted.some((file) => file === null)) {
-        setErrorMessage("Some files failed to convert or download. Please try again.");
-      } else if (validConverted.length === 0) {
-        setErrorMessage("No files were converted successfully. Check file formats and try again.");
+
+      if (validConverted.length === 0) {
+        setErrorMessage("No files finished converting. Check your file formats and try again.");
+        setStatusAnnouncement("Conversion failed.");
+      } else if (results.some((entry) => entry === null)) {
+        setErrorMessage("Some files could not be retrieved. Retry the remaining items.");
+        setStatusAnnouncement(`${validConverted.length} of ${formats.length} files converted.`);
+      } else {
+        setStatusAnnouncement(`All ${validConverted.length} files ready to download.`);
       }
     } catch (err) {
-      const errorMessage =
-        err instanceof Error ? err.message : "Unknown error during conversion";
+      const msg = err instanceof Error ? err.message : "Unknown error during conversion.";
       setErrorMessage(
-        errorMessage.includes("timeout")
-          ? "Conversion timed out after 120 seconds. Try smaller files or check server status."
-          : `Conversion failed: ${errorMessage}`
+        msg.toLowerCase().includes("timeout")
+          ? "Conversion timed out after 300 seconds. Try smaller files or retry shortly."
+          : msg.includes("Failed to fetch")
+          ? "Could not reach the conversion server. Check your connection and try again."
+          : `Conversion failed: ${msg}`
       );
-      setConvertedFiles((prev) =>
-        prev.map((file) => ({ ...file, converting: false }))
-      );
+      setConvertedFiles((prev) => prev.map((file) => ({ ...file, converting: false })));
+      setStatusAnnouncement("Conversion encountered an error.");
     } finally {
       setIsConverting(false);
     }
   };
 
-  const handleDownload = async (url: string, name: string, index: number) => {
+  const handleDownload = (file: ConvertedFile) => {
     setConvertedFiles((prev) =>
-      prev.map((file, i) => (i === index ? { ...file, loading: true } : file))
+      prev.map((item) => (item.originalId === file.originalId ? { ...item, loading: true } : item))
     );
     try {
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = name;
-      a.click();
+      const anchor = document.createElement("a");
+      anchor.href = file.url;
+      anchor.download = file.name;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
     } finally {
-      setConvertedFiles((prev) =>
-        prev.map((file, i) => (i === index ? { ...file, loading: false } : file))
-      );
+      window.setTimeout(() => {
+        setConvertedFiles((prev) =>
+          prev.map((item) =>
+            item.originalId === file.originalId ? { ...item, loading: false } : item
+          )
+        );
+      }, 300);
     }
   };
 
-  const getCurrentFormatOptions = (section: keyof FormatOptions, subSection?: string): string[] => {
-    const sectionOptions = formatOptions[section];
-    if (Array.isArray(sectionOptions)) {
-      return sectionOptions;
-    }
-    const currentSubSection = subSection || Object.keys(sectionOptions)[0];
-    return sectionOptions[currentSubSection as keyof typeof sectionOptions] || [];
-  };
+  const completedFiles = convertedFiles.filter((file) => !file.converting && Boolean(file.url));
+  const readyToConvert =
+    !isConverting &&
+    selectedFiles.length > 0 &&
+    selectedFiles.every((item) => {
+      if (item.section === "ebook") return false;
+      if (!item.selectedFormat) return false;
+      if (item.selectedSubSection === "compressor" && !item.selectedQuality) return false;
+      return true;
+    });
 
   return (
-    <div>
-      <div className="flex items-center justify-center">
-        <div className="flex flex-col items-center justify-center space-y-2 converter-wrapper pt-10 m-4 rounded-md bg-white shadow-lg w-full max-w-3xl">
-          <div className="bg-red-700 text-white gap-4 rounded-md px-8 py-6 flex items-center space-x-6 shadow-md w-[50%] justify-center">
-            <span className="font-semibold text-[15px]">Choose Files</span>
-            <FaFolderOpen
-              onClick={handleLocalFileClick}
-              title="Upload from device"
-              className="text-white text-[26px] cursor-pointer hover:scale-110 transition"
-            />
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              onChange={handleLocalFileChange}
-              style={{ display: "none" }}
-              accept=".mp3,.wav,.aac,.flac,.ogg,.opus,.wma,.aiff,.m4v,.mmf,.3g2,.mp4,.avi,.mov,.webm,.mkv,.flv,.wmv,.3gp,.mpg,.ogv,.png,.jpg,.jpeg,.webp,.svg,.bmp,.gif,.ico,.tga,.tiff,.wbmp,.pdf,.doc,.docx,.txt,.rtf,.odt,.html,.ppt,.pptx,.xlsx,.zip,.7z,.epub,.mobi,.azw3,.fb2,.lit,.lrf,.pdb,.tcr"
-            />
-            <FaDropbox
-              onClick={handleDropboxUpload}
-              title="Upload from Dropbox"
-              className="text-white text-[26px] cursor-pointer hover:scale-110 transition"
-            />
-            <FaGoogleDrive
-              onClick={handleGoogleDriveUpload}
-              title="Upload from Google Drive"
-              className="text-white text-[26px] cursor-pointer hover:scale-110 transition"
-            />
-          </div>
-          <div className="dropboxfoot mt-3 text-sm text-gray-400">
-            100 MB maximum file size and up to 5 files.
-          </div>
-          {errorMessage && (
-            <div className="mt-4 text-red-500 text-sm font-medium">{errorMessage}</div>
-          )}
-          <div className="mt-6 w-full max-w-2xl space-y-3">
-            {selectedFiles.map((item, index) => {
-              const convertedFile = convertedFiles.find((file) => file.originalId === item.id);
+    <section className="mx-auto max-w-6xl px-4 pb-12 sm:px-6 lg:px-8" aria-label="File conversion workbench">
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {statusAnnouncement}
+      </div>
 
-              console.log(
-                `Checking match for ${item.file.name} (ID: ${item.id}):`,
-                convertedFile ? convertedFile.name : "No match"
-              );
-              return (
-                <div
-                  key={item.id}
-                  className="relative bg-white text-gray-700 rounded-md px-4 py-3 shadow-md border mb-2"
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-3 overflow-hidden">
-                      {convertedFile?.converting ? (
-                        <div className="flex items-center gap-2">
-                          <div className="w-5 h-5 border-2 border-t-2 border-gray-300 border-t-red-500 rounded-full animate-spin"></div>
-                          <span className="text-sm text-gray-400" aria-live="polite">Converting...</span>
-                        </div>
-                      ) : (
-                        <span className="text-xl">📄</span>
-                      )}
-                      <p className="truncate max-w-[160px] text-sm font-medium">{item.file.name}</p>
-                      <span className="text-sm text-gray-400">to</span>
+      <div
+        onDragEnter={handleDragOver}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className={cn(
+          "studio-card relative rounded-2xl p-4 sm:p-7 lg:p-8 transition-colors duration-200",
+          isDragOver && "border-accent bg-accent-soft/45"
+        )}
+      >
+        {/* Dropzone surface */}
+        <div
+          className={cn(
+            "studio-grid relative rounded-xl border border-dashed px-5 py-9 sm:px-8 sm:py-11 text-center transition-colors duration-200",
+            isDragOver
+              ? "border-accent bg-accent-soft/50"
+              : "border-line-strong bg-surface-subtle/60 hover:border-ink-muted"
+          )}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            onChange={handleLocalFileChange}
+            className="hidden"
+            accept={ACCEPTED_EXTENSIONS.join(",")}
+            aria-label="Choose files from device"
+          />
+
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl border border-line bg-surface text-accent shadow-sm">
+            <UploadCloud className="h-5.5 w-5.5" aria-hidden="true" />
+          </div>
+
+          <h2 className="font-display text-lg sm:text-xl font-semibold text-ink">
+            {isDragOver ? "Release to add files to queue" : "Drop files here, or choose a source"}
+          </h2>
+          <p className="mt-1.5 text-sm text-ink-muted">
+            Supports images, PDFs, Office docs, audio, video, and archives.
+          </p>
+
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-accent px-5 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-accent-hover cursor-pointer"
+            >
+              <FolderOpen className="h-4 w-4" aria-hidden="true" />
+              Choose files
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDropboxUpload}
+              disabled={cloudLoading !== null}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-line bg-surface px-4 py-2.5 text-sm font-medium text-ink transition-colors hover:border-line-strong hover:bg-surface-subtle disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer"
+            >
+              {cloudLoading === "dropbox" ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <DropboxMark />
+              )}
+              Dropbox
+            </button>
+
+            <button
+              type="button"
+              onClick={handleGoogleDriveUpload}
+              disabled={cloudLoading !== null}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-line bg-surface px-4 py-2.5 text-sm font-medium text-ink transition-colors hover:border-line-strong hover:bg-surface-subtle disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer"
+            >
+              {cloudLoading === "google" ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <GoogleDriveMark />
+              )}
+              Google Drive
+            </button>
+          </div>
+
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 font-mono text-[11px] text-ink-muted">
+            <span>Max {MAX_FILE_SIZE_MB} MB / file</span>
+            <span aria-hidden="true">·</span>
+            <span>Up to {MAX_FILES} files per batch</span>
+            {defaultTargetHint && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-accent-ink">Preset target: .{defaultTargetHint.toUpperCase()}</span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Error Banner */}
+        <AnimatePresence>
+          {errorMessage && (
+            <motion.div
+              role="alert"
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: MOTION_DURATION.fast, ease: MOTION_EASE }}
+              className="mt-4 flex items-start justify-between gap-3 rounded-xl border border-err/25 bg-err-soft px-4 py-3 text-sm text-err"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{errorMessage}</span>
+              </div>
+              <button
+                type="button"
+                aria-label="Dismiss error"
+                onClick={() => setErrorMessage(null)}
+                className="inline-flex h-8 w-8 -mr-1 -mt-1 shrink-0 items-center justify-center rounded-md hover:bg-err/10 cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* File Queue */}
+        <div ref={queueContainerRef}>
+          <AnimatePresence initial={false}>
+            {selectedFiles.length > 0 && (
+              <motion.div
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: MOTION_DURATION.standard, ease: MOTION_EASE }}
+                className="mt-6"
+              >
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-1">
+                  <span className="font-mono text-[11px] font-medium uppercase tracking-wider text-ink-muted">
+                    Queue ({selectedFiles.length}/{MAX_FILES})
+                  </span>
+
+                  <div className="flex items-center gap-2">
+                    {!confirmClear ? (
                       <button
-                        className="bg-gray-200 hover:bg-gray-300 text-sm rounded-md px-2 py-1"
-                        onClick={() => toggleMenu(index)}
-                        disabled={convertedFile?.converting}
+                        type="button"
+                        disabled={isConverting}
+                        onClick={() => setConfirmClear(true)}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-subtle hover:text-err disabled:opacity-40 cursor-pointer"
                       >
-                        {item.selectedFormat.split(":")[1] || "Select format"}
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        Clear queue
                       </button>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {convertedFile && !convertedFile.converting && (
+                    ) : (
+                      <div className="flex items-center gap-1.5 text-xs">
+                        <span className="text-ink-muted">Remove all?</span>
                         <button
-                          onClick={() =>
-                            handleDownload(
-                              convertedFile.url,
-                              convertedFile.name,
-                              convertedFiles.findIndex((file) => file.originalId === item.id)
-                            )
-                          }
-                          disabled={convertedFile.loading}
-                          className="flex items-center gap-2 bg-green-500 text-white px-4 py-1 rounded-md text-[14px] font-semibold hover:bg-green-600 transition disabled:opacity-50 disabled:cursor-not-allowed"
+                          type="button"
+                          onClick={clearQueue}
+                          className="min-h-[34px] rounded-md bg-err px-2.5 font-medium text-white cursor-pointer"
                         >
-                          <FiDownload className="text-[16px]" />
-                          {convertedFile.loading ? "Downloading..." : "Download"}
+                          Confirm
                         </button>
-                      )}
-                      <button
-                        className="text-gray-400 hover:text-red-500 transition text-xl"
-                        onClick={() =>
-                          setSelectedFiles((prev) => prev.filter((_, i) => i !== index))
-                        }
-                        disabled={convertedFile?.converting}
-                      >
-                        ×
-                      </button>
-                    </div>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClear(false)}
+                          className="min-h-[34px] rounded-md border border-line bg-surface px-2.5 font-medium text-ink cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  {item.showMenu && (
-                    <div className="absolute top-full mt-2 right-12 bg-[#1f1f1f] text-white rounded-md p-4 w-[340px] shadow-xl text-sm font-medium z-50 flex">
-                      <div className="flex flex-col border-r border-gray-700 pr-3 min-w-[100px]">
-                        {Object.keys(formatOptions[item.section]).map((subSection) => (
-                          <button
-                            key={subSection}
-                            className={`text-left px-2 py-1 rounded hover:bg-[#333] ${item.selectedSubSection === subSection ? "text-white font-bold" : "text-gray-400"
-                              }`}
-                            onClick={() => selectSubSection(index, subSection)}
-                          >
-                            {subSection.charAt(0).toUpperCase() + subSection.slice(1).replace("_", " ")}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="flex-1 pl-4">
-                        <div className="grid grid-cols-2 gap-2">
-                          {getCurrentFormatOptions(item.section, item.selectedSubSection).map((format: string) => (
-                            <button
-                              key={format}
-                              className="bg-[#333] hover:bg-red-600 transition px-3 py-2 rounded text-white text-xs"
-                              onClick={() =>
-                                selectFormat(
-                                  index,
-                                  format,
-                                  item.selectedSubSection || Object.keys(formatOptions[item.section])[0]
-                                )
-                              }
-                            >
-                              {format}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                  {compressError[item.id] && (
-                    <div className="mt-2 text-red-500 text-xs font-medium px-1">
-                      {compressError[item.id]}
-                    </div>
-                  )}
                 </div>
-              );
-            })}
+
+                <div className="space-y-2.5">
+                  <AnimatePresence initial={false}>
+                    {selectedFiles.map((item) => {
+                      const ext = item.file.name.split(".").pop()?.toUpperCase() || "FILE";
+                      const convertedFile = convertedFiles.find(
+                        (file) => file.originalId === item.id
+                      );
+                      const subKeys = getSectionSubKeys(item.section);
+                      const activeSub = item.selectedSubSection || subKeys[0];
+                      const formatChoices = getCurrentFormatOptions(item.section, activeSub);
+                      const selectedLabel = item.selectedFormat.split(":")[1];
+                      const isEbook = item.section === "ebook";
+
+                      return (
+                        <motion.div
+                          layout
+                          key={item.id}
+                          initial={{ opacity: 0, y: 10 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, x: -16 }}
+                          transition={{ duration: MOTION_DURATION.fast, ease: MOTION_EASE }}
+                          className={cn(
+                            "relative rounded-xl border bg-surface p-3.5 sm:p-4 transition-colors",
+                            convertedFile?.converting
+                              ? "border-accent/40 overflow-hidden progress-shimmer"
+                              : convertedFile && !convertedFile.converting && convertedFile.url
+                              ? "border-ok/35"
+                              : "border-line"
+                          )}
+                        >
+                          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                            <div className="flex min-w-0 items-center gap-3">
+                              <div
+                                className={cn(
+                                  "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border",
+                                  convertedFile?.url
+                                    ? "border-ok/30 bg-ok-soft text-ok"
+                                    : "border-line bg-surface-subtle text-ink-secondary"
+                                )}
+                              >
+                                {convertedFile?.converting ? (
+                                  <Loader2 className="h-4.5 w-4.5 animate-spin text-accent" aria-hidden="true" />
+                                ) : convertedFile?.url ? (
+                                  <CheckCircle2 className="h-4.5 w-4.5" aria-hidden="true" />
+                                ) : (
+                                  <FileCategoryIcon section={item.section} />
+                                )}
+                              </div>
+
+                              <div className="min-w-0 flex-1">
+                                <p
+                                  className="truncate text-sm font-medium text-ink"
+                                  title={item.file.name}
+                                >
+                                  {item.file.name}
+                                </p>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[11px] text-ink-muted">
+                                  <span className="rounded bg-surface-subtle px-1.5 py-0.5 text-ink-secondary">
+                                    .{ext}
+                                  </span>
+                                  <span>{formatBytes(item.file.size)}</span>
+                                  {item.source !== "local" && (
+                                    <span className="capitalize">via {item.source}</span>
+                                  )}
+                                  {convertedFile?.converting && (
+                                    <span className="text-accent-ink">Converting…</span>
+                                  )}
+                                  {convertedFile?.url && typeof convertedFile.size === "number" && (
+                                    <span className="text-ok">
+                                      → {formatBytes(convertedFile.size)}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
+                              {isEbook ? (
+                                <span className="rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-xs font-medium text-warn">
+                                  Unavailable on hosted server
+                                </span>
+                              ) : (
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-[11px] uppercase text-ink-muted">
+                                    to
+                                  </span>
+                                  <button
+                                    type="button"
+                                    aria-expanded={item.showMenu}
+                                    disabled={convertedFile?.converting}
+                                    onClick={() => toggleMenu(item.id)}
+                                    className={cn(
+                                      "inline-flex min-h-[44px] min-w-[132px] items-center justify-between gap-2 rounded-lg border px-3 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                                      selectedLabel
+                                        ? "border-accent/35 bg-accent-soft text-accent-ink font-mono"
+                                        : "border-line-strong bg-surface-subtle text-ink hover:bg-surface"
+                                    )}
+                                  >
+                                    <span className="truncate">
+                                      {selectedLabel || "Select format"}
+                                    </span>
+                                    <ChevronDown
+                                      className={cn(
+                                        "h-3.5 w-3.5 shrink-0 transition-transform",
+                                        item.showMenu && "rotate-180"
+                                      )}
+                                      aria-hidden="true"
+                                    />
+                                  </button>
+                                </div>
+                              )}
+
+                              {convertedFile && !convertedFile.converting && convertedFile.url && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownload(convertedFile)}
+                                  disabled={convertedFile.loading}
+                                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-ok px-3.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-55 cursor-pointer"
+                                >
+                                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                                  {convertedFile.loading ? "Saving…" : "Download"}
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                aria-label={`Remove ${item.file.name}`}
+                                disabled={convertedFile?.converting}
+                                onClick={() => removeFile(item.id)}
+                                className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-transparent text-ink-muted transition-colors hover:border-line hover:bg-surface-subtle hover:text-err disabled:opacity-40 cursor-pointer"
+                              >
+                                <X className="h-4 w-4" aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Format picker (responsive inline expansion on mobile, anchored popover on desktop) */}
+                          <AnimatePresence>
+                            {item.showMenu && !isEbook && (
+                              <motion.div
+                                initial={{ opacity: 0, y: -4 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                exit={{ opacity: 0, y: -4 }}
+                                transition={{ duration: MOTION_DURATION.fast, ease: MOTION_EASE }}
+                                className="mt-3 sm:absolute sm:right-4 sm:top-full sm:mt-2 sm:w-[360px] z-40 studio-popover rounded-xl p-3"
+                              >
+                                <div className="flex flex-col sm:flex-row gap-3">
+                                  {subKeys.length > 1 && (
+                                    <div className="flex sm:flex-col gap-1 border-b sm:border-b-0 sm:border-r border-line pb-2 sm:pb-0 sm:pr-3 overflow-x-auto sm:min-w-[116px]">
+                                      {subKeys.map((sub) => (
+                                        <button
+                                          key={sub}
+                                          type="button"
+                                          onClick={() => selectSubSection(item.id, sub)}
+                                          className={cn(
+                                            "whitespace-nowrap rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors min-h-[38px] cursor-pointer",
+                                            activeSub === sub
+                                              ? "bg-accent-soft text-accent-ink"
+                                              : "text-ink-muted hover:bg-surface-subtle hover:text-ink"
+                                          )}
+                                        >
+                                          {formatSubSectionLabel(sub)}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+
+                                  <div className="flex-1">
+                                    <div className="grid grid-cols-2 gap-1.5">
+                                      {formatChoices.map((fmt) => {
+                                        const isActive =
+                                          item.selectedFormat === `${activeSub}:${fmt}`;
+                                        return (
+                                    <button
+                                      key={fmt}
+                                      type="button"
+                                      onClick={() => selectFormat(item.id, fmt, activeSub)}
+                                      className={cn(
+                                        "min-h-[42px] rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer",
+                                        activeSub === "compressor" ? "font-sans" : "font-mono",
+                                        isActive
+                                          ? "border-accent bg-accent text-white"
+                                          : "border-line bg-surface-subtle text-ink hover:border-accent/50 hover:text-accent-ink"
+                                      )}
+                                    >
+                                            {fmt}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                </div>
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+
+                          {compressErrors[item.id] && (
+                            <p className="mt-2.5 text-xs font-medium text-err">
+                              {compressErrors[item.id]}
+                            </p>
+                          )}
+                        </motion.div>
+                      );
+                    })}
+                  </AnimatePresence>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        {/* Action Bar */}
+        <div className="mt-6 flex flex-col gap-3 border-t border-line pt-5 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-xs text-ink-muted">
+            Verify source files match their extensions before converting. Outputs delete automatically after download.
+          </p>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {completedFiles.length > 1 && (
+              <button
+                type="button"
+                onClick={() => completedFiles.forEach((file) => handleDownload(file))}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-ok/35 bg-ok-soft px-4 py-2.5 text-sm font-semibold text-ok transition-colors hover:bg-ok hover:text-white cursor-pointer"
+              >
+                <Download className="h-4 w-4" aria-hidden="true" />
+                Download all ({completedFiles.length})
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleConvert}
+              disabled={!readyToConvert}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-ink px-6 py-2.5 text-sm font-semibold text-canvas transition-opacity hover:opacity-90 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+            >
+              {isConverting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  Converting…
+                </>
+              ) : (
+                <>
+                  Convert files
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </>
+              )}
+            </button>
           </div>
         </div>
       </div>
-      <div className="flex flex-col items-center justify-center space-y-2 rounded-md">
-        <h1 className="text-gray-500 text-center mt-4">
-          Make sure you have uploaded valid files otherwise conversion will not be correct
-        </h1>
-        <button
-          onClick={handleConvert}
-          disabled={
-            isConverting ||
-            selectedFiles.length === 0 ||
-            selectedFiles.some(
-              f =>
-                f.selectedSubSection === "compressor" &&
-                (!f.selectedQuality || !f.selectedFormat)
-            )
-          }
-          className={`flex items-center gap-2 bg-red-400 text-white px-5 py-2 rounded-md text-[15px] font-semibold mt-2 hover:bg-red-500 transition ${isConverting || selectedFiles.length === 0 ? "opacity-50 cursor-not-allowed" : ""
-            }`}>
-          <FiArrowRight className="text-[16px]" />
-          {isConverting ? "Converting..." : "Convert files"}
-        </button>
-      </div>
-    </div>
+    </section>
   );
 }

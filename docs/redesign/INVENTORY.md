@@ -6,13 +6,13 @@ Every route, layout element, component, dependency, and UI state tracked from Ph
 
 | Route | Component | Purpose | Status |
 | :--- | :--- | :--- | :--- |
-| `/` | `src/pages/Homepage.tsx` | Primary workspace: hero, converter workbench, capabilities, format catalog | Pending |
-| `/converter/:slug` | `src/pages/ConverterPage.tsx` | Category or pair converter (e.g., `/converter/image`, `/converter/mp3-to-wav`, `/converter/compressor`) with contextual dropzone, steps, and related tools | Pending |
-| `/aboutpage` | `src/pages/AboutPage.tsx` | Brand mission, overview, format breadth, privacy principles | Pending |
-| `/blogpage` | `src/pages/BlogPage.tsx` | Guides & format reference articles (preserve all 9 existing articles, add category filtering + readable article modal/drawer!) | Pending |
-| `/contactpage` | `src/pages/ContactPage.tsx` | Support contact (`info@jahasoft.pk`), feedback info, copy-email action | Pending |
-| `/privacy` | `src/pages/privacy.tsx` | Privacy policy (Google user data, cookies, retention, `convertio.info.help@gmail.com`) | Pending |
-| `*` (404 fallback) | *Missing!* → Add `src/pages/NotFoundPage.tsx` | Proper 404 recovery page with quick links back to converter & categories | Pending |
+| `/` | `src/pages/Homepage.tsx` | Primary workspace: hero, converter workbench, capabilities, format catalog | Done |
+| `/converter/:slug` | `src/pages/ConverterPage.tsx` | Category or pair converter (e.g., `/converter/image`, `/converter/mp3-to-wav`, `/converter/compressor`) with contextual dropzone, steps, and related tools | Done |
+| `/aboutpage` | `src/pages/AboutPage.tsx` | Brand mission, overview, format breadth, privacy principles | Done |
+| `/blogpage` | `src/pages/BlogPage.tsx` | Guides & format reference articles (preserve all 9 existing articles, add category filtering + readable article modal/drawer!) | Done |
+| `/contactpage` | `src/pages/ContactPage.tsx` | Support contact (`info@jahasoft.pk`), feedback info, copy-email action | Done |
+| `/privacy` | `src/pages/privacy.tsx` | Privacy policy (Google user data, cookies, retention, `convertio.info.help@gmail.com`) | Done |
+| `*` (404 fallback) | `src/pages/NotFoundPage.tsx` | Proper 404 recovery page with quick links back to converter & categories | Done |
 
 ## 2. Shared Components
 
