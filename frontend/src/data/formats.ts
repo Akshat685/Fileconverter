@@ -16,6 +16,8 @@ export const ACCEPTED_EXTENSIONS = [
   ".epub", ".mobi", ".azw3", ".fb2", ".lit", ".lrf", ".pdb", ".tcr",
 ];
 
+export const SUPPORTED_DOCUMENT_INPUTS = ["pdf", "txt"] as const;
+
 export const FORMAT_OPTIONS: FormatOptionGroups = {
   image: {
     image: ["GIF", "JPG", "PNG", "TIFF", "WEBP"],
@@ -33,7 +35,7 @@ export const FORMAT_OPTIONS: FormatOptionGroups = {
   video: {
     video: ["AVI", "FLV"],
   },
-  document: ["DOCX", "PDF", "TXT", "RTF", "ODT"],
+  document: ["PDF", "DOCX", "RTF", "ODT"],
   archive: ["ZIP", "7Z"],
   ebook: [],
 };

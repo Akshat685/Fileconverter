@@ -27,6 +27,7 @@ import {
   MAX_FILE_SIZE_MB,
   MAX_FILES,
   QUALITY_MAP,
+  SUPPORTED_DOCUMENT_INPUTS,
   formatBytes,
   getCurrentFormatOptions,
   getFormatSection,
@@ -503,6 +504,19 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
       );
       return;
     }
+    const unsupportedDoc = selectedFiles.find((item) => {
+      const ext = item.file.name.split(".").pop()?.toLowerCase() || "";
+      return (
+        item.section === "document" &&
+        !SUPPORTED_DOCUMENT_INPUTS.includes(ext as (typeof SUPPORTED_DOCUMENT_INPUTS)[number])
+      );
+    });
+    if (unsupportedDoc) {
+      setErrorMessage(
+        `Converting "${unsupportedDoc.file.name}" requires LibreOffice on the server. Supported document inputs are PDF and TXT.`
+      );
+      return;
+    }
     if (selectedFiles.some((item) => !item.selectedFormat)) {
       setErrorMessage("Choose an output format for every file in the queue.");
       return;
@@ -668,7 +682,14 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
     !isConverting &&
     selectedFiles.length > 0 &&
     selectedFiles.every((item) => {
+      const ext = item.file.name.split(".").pop()?.toLowerCase() || "";
       if (item.section === "ebook") return false;
+      if (
+        item.section === "document" &&
+        !SUPPORTED_DOCUMENT_INPUTS.includes(ext as (typeof SUPPORTED_DOCUMENT_INPUTS)[number])
+      ) {
+        return false;
+      }
       if (!item.selectedFormat) return false;
       if (item.selectedSubSection === "compressor" && !item.selectedQuality) return false;
       return true;
@@ -860,6 +881,11 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                       const formatChoices = getCurrentFormatOptions(item.section, activeSub);
                       const selectedLabel = item.selectedFormat.split(":")[1];
                       const isEbook = item.section === "ebook";
+                      const isUnsupportedDoc =
+                        item.section === "document" &&
+                        !SUPPORTED_DOCUMENT_INPUTS.includes(
+                          ext.toLowerCase() as (typeof SUPPORTED_DOCUMENT_INPUTS)[number]
+                        );
 
                       return (
                         <motion.div
@@ -929,6 +955,10 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                                 <span className="rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-xs font-medium text-warn">
                                   Unavailable on hosted server
                                 </span>
+                              ) : isUnsupportedDoc ? (
+                                <span className="rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-xs font-medium text-warn">
+                                  Requires LibreOffice (use PDF or TXT)
+                                </span>
                               ) : (
                                 <div className="flex items-center gap-2">
                                   <span className="font-mono text-[11px] uppercase text-ink-muted">
@@ -986,7 +1016,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
 
                           {/* Format picker (responsive inline expansion on mobile, anchored popover on desktop) */}
                           <AnimatePresence>
-                            {item.showMenu && !isEbook && (
+                            {item.showMenu && !isEbook && !isUnsupportedDoc && (
                               <motion.div
                                 initial={{ opacity: 0, y: -4 }}
                                 animate={{ opacity: 1, y: 0 }}

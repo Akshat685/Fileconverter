@@ -4,166 +4,257 @@ const multer = require('multer');
 const fs = require('fs');
 const fsPromises = fs.promises;
 const path = require('path');
+const crypto = require('crypto');
 const cors = require('cors');
-const tmp = require('tmp');
 const imgToPDFModule = require('image-to-pdf');
-const { exec } = require('child_process');
+const { execFile } = require('child_process');
 const util = require('util');
 const { fileTypeFromBuffer } = require('file-type');
 const ffmpeg = require('fluent-ffmpeg');
 const ffmpegPath = require('ffmpeg-static');
-ffmpeg.setFfmpegPath(ffmpegPath);
 const sharp = require('sharp');
 const { fromPath } = require('pdf2pic');
 const sevenZip = require('node-7z');
 const sevenBin = require('7zip-bin');
 const archiver = require('archiver');
-const { PDFDocument } = require('pdf-lib');
+const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
 const { Document, Packer, Paragraph, TextRun } = require('docx');
 
-const execPromise = util.promisify(exec);
+if (ffmpegPath) {
+  ffmpeg.setFfmpegPath(ffmpegPath);
+}
+
+const execFilePromise = util.promisify(execFile);
 
 let imgToPDF = imgToPDFModule;
 if (typeof imgToPDFModule !== 'function' && imgToPDFModule.default && typeof imgToPDFModule.default === 'function') {
-  console.log('Using imgToPDFModule.default as imgToPDF function');
   imgToPDF = imgToPDFModule.default;
 }
 
-let pdfParse;
+let pdfParse = null;
 try {
-  pdfParse = require('pdf-parse');
+  const loaded = require('pdf-parse');
+  if (typeof loaded === 'function') {
+    pdfParse = loaded;
+  }
 } catch (err) {
   console.warn('pdf-parse initialization failed:', err.message);
-  pdfParse = { renderPage: () => Promise.resolve(Buffer.from('')) };
+}
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
 }
 
 const app = express();
-const port = process.env.PORT || 5001;
-const conversionTimeout = parseInt(process.env.CONVERSION_TIMEOUT) || 120000;
+app.disable('x-powered-by');
 
-const SUPPORTED_COMPRESS_FORMATS = ["jpg", "jpeg", "png", "gif", "svg", "pdf"];
+const port = Number(process.env.PORT) || 5001;
+const conversionTimeout = Math.max(5000, parseInt(process.env.CONVERSION_TIMEOUT, 10) || 120000);
+const CONVERTED_FILE_TTL_MS = 15 * 60 * 1000;
+const CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
+
+const uploadsDir = path.resolve(__dirname, 'uploads');
+const convertedDir = path.resolve(__dirname, 'converted');
+
+const SUPPORTED_COMPRESS_FORMATS = ['jpg', 'jpeg', 'png', 'gif', 'svg', 'pdf'];
+const IMAGE_INPUT_FORMATS = ['bmp', 'eps', 'gif', 'ico', 'png', 'svg', 'tga', 'tiff', 'wbmp', 'webp', 'jpg', 'jpeg'];
+const SHARP_IMAGE_OUTPUTS = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'tiff', 'avif'];
+const DIRECT_IMAGE_TO_PDF_FORMATS = ['jpg', 'jpeg', 'png'];
+
+const allFormats = [
+  ...IMAGE_INPUT_FORMATS,
+  'pdf', 'docx', 'txt', 'rtf', 'odt', 'doc', 'html', 'ppt', 'pptx', 'xlsx',
+  'mp3', 'wav', 'aac', 'flac', 'ogg', 'opus', 'wma', 'aiff', 'm4v', 'mmf', '3g2',
+  'mp4', 'avi', 'mov', 'webm', 'mkv', 'flv', 'wmv', '3gp', 'mpg', 'ogv',
+  'zip', '7z',
+];
+
+const supportedFormats = {
+  image: [...SHARP_IMAGE_OUTPUTS, 'pdf'],
+  compressor: [...SUPPORTED_COMPRESS_FORMATS],
+  pdfs: ['jpg', 'png', 'gif', 'docx', 'txt', 'rtf', 'odt'],
+  audio: ['mp3', 'wav', 'aac', 'flac', 'ogg', 'opus', 'wma', 'aiff', 'm4v', 'mmf', '3g2'],
+  video: ['mp4', 'avi', 'mov', 'webm', 'mkv', 'flv', 'wmv', '3gp', 'mpg', 'ogv'],
+  document: ['docx', 'pdf', 'txt', 'rtf', 'odt'],
+  archive: ['zip', '7z'],
+};
+
+function sanitizeBaseName(name) {
+  const raw = path.basename(String(name || 'file'), path.extname(String(name || '')));
+  const cleaned = raw
+    .normalize('NFKD')
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, 64);
+  return cleaned || 'converted';
+}
+
+function isPathInsideDir(candidatePath, baseDir) {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedCandidate = path.resolve(candidatePath);
+  return resolvedCandidate.startsWith(resolvedBase + path.sep);
+}
+
+function resolveSafeConvertedPath(filename) {
+  if (typeof filename !== 'string' || !filename.trim()) {
+    throw new HttpError(400, 'Invalid filename.');
+  }
+  if (filename.includes('/') || filename.includes('\\') || filename.includes('\0') || filename.includes('..')) {
+    throw new HttpError(400, 'Invalid filename.');
+  }
+  const baseName = path.basename(filename);
+  if (baseName !== filename || baseName === '.' || baseName === '..') {
+    throw new HttpError(400, 'Invalid filename.');
+  }
+  const resolved = path.resolve(convertedDir, baseName);
+  if (!isPathInsideDir(resolved, convertedDir)) {
+    throw new HttpError(400, 'Invalid filename.');
+  }
+  return resolved;
+}
+
+async function readUnpooledPdfUint8Array(inputPath) {
+  const raw = await fsPromises.readFile(inputPath);
+  // Copy into a dedicated ArrayBuffer so legacy pdf.js v1.10 never reads adjacent Node Buffer slab memory
+  const copy = new Uint8Array(raw.byteLength);
+  copy.set(raw);
+  return copy;
+}
+
+function escapeXmlText(text) {
+  return String(text || '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function escapeRtfText(text) {
+  let out = '';
+  for (const ch of String(text || '')) {
+    const code = ch.codePointAt(0);
+    if (ch === '\\') out += '\\\\';
+    else if (ch === '{') out += '\\{';
+    else if (ch === '}') out += '\\}';
+    else if (ch === '\n') out += '\\par\n';
+    else if (ch === '\r') continue;
+    else if (code > 127) {
+      if (code <= 32767) {
+        out += `\\u${code}?`;
+      } else {
+        const signed = code <= 65535 ? code - 65536 : 63;
+        out += `\\u${signed}?`;
+      }
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function withTimeout(promise, ms, onTimeout) {
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      if (typeof onTimeout === 'function') {
+        try {
+          onTimeout();
+        } catch {
+          // Ignore cleanup errors during abort
+        }
+      }
+      reject(new HttpError(504, `Conversion timed out after ${Math.round(ms / 1000)} seconds.`));
+    }, ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+}
 
 async function checkDependencies() {
   const checks = [
-    { name: 'poppler-utils', command: 'pdftoppm -v' },
-    { name: 'libvips', command: 'vips --version' },
-    { name: 'ghostscript', command: 'gs --version' },
+    { name: 'poppler-utils', bin: 'pdftoppm', args: ['-v'] },
+    { name: 'libvips', bin: 'vips', args: ['--version'] },
+    { name: 'ghostscript', bin: 'gs', args: ['--version'] },
   ];
   const results = {};
 
-  for (const { name, command } of checks) {
+  for (const { name, bin, args } of checks) {
     try {
-      const { stdout } = await execPromise(command);
-      console.log(`${name} is installed and available: ${stdout.trim()}`);
+      await execFilePromise(bin, args, { timeout: 5000 });
+      console.log(`${name} is available`);
       results[name] = true;
-    } catch (err) {
-      console.warn(`${name} not found: ${err.message}`);
+    } catch {
+      console.warn(`${name} not found on PATH`);
       results[name] = false;
     }
   }
 
-  const modules = [
-    { name: 'file-type', module: 'file-type' },
-    { name: 'image-to-pdf', module: 'image-to-pdf' },
-    { name: 'fluent-ffmpeg', module: 'fluent-ffmpeg' },
-    { name: 'sharp', module: 'sharp' },
-    { name: 'pdf2pic', module: 'pdf2pic' },
-    { name: 'node-7z', module: 'node-7z' },
-    { name: 'pdf-lib', module: 'pdf-lib' },
-    { name: 'tesseract.js', module: 'tesseract.js' }, // Added
-    { name: 'docx', module: 'docx' }, // Added
-  ];
-
-  for (const { name, module } of modules) {
+  for (const mod of ['file-type', 'image-to-pdf', 'fluent-ffmpeg', 'sharp', 'pdf2pic', 'node-7z', 'pdf-lib', 'docx']) {
     try {
-      require(module);
-      console.log(`${name} module is installed and available`);
-      results[name] = true;
-    } catch (err) {
-      console.warn(`${name} module not found: ${err.message}`);
-      results[name] = false;
+      require(mod);
+      results[mod] = true;
+    } catch {
+      console.warn(`${mod} module not found`);
+      results[mod] = false;
     }
   }
 
   return results;
 }
 
-(async () => {
-  console.log('Environment variables:', {
-    PORT: process.env.PORT,
-    FRONTEND_URL: process.env.FRONTEND_URL,
-    CONVERSION_TIMEOUT: process.env.CONVERSION_TIMEOUT,
-    NODE_ENV: process.env.NODE_ENV,
-  });
-  const dependencies = await checkDependencies();
-  if (!dependencies['poppler-utils']) {
-    console.error('Critical: poppler-utils is not installed. PDF to image conversions will fail.');
-  }
-  if (!dependencies['file-type']) {
-    console.error('Critical: file-type module is not installed. Image validation will fail.');
-  }
-  if (!dependencies['image-to-pdf']) {
-    console.error('Critical: image-to-pdf module is not installed. Image to PDF conversions will fail.');
-  }
-  if (!dependencies['libvips']) {
-    console.error('Critical: libvips is not installed. Image to PDF conversions may fail.');
-  }
-  if (!dependencies['ghostscript']) {
-    console.error('Critical: ghostscript is not installed. PDF compression will fail.');
-  }
-  if (!dependencies['pdf-lib']) {
-    console.warn('Warning: pdf-lib module is not installed. Some PDF operations may be limited.');
-  }
-  if (!dependencies['tesseract.js']) {
-    console.warn('Warning: tesseract.js module is not installed. Image-based PDF to DOCX conversions may be limited.');
-  }
-  if (!dependencies['docx']) {
-    console.warn('Warning: docx module is not installed. Fallback DOCX creation may fail.');
-  }
-})();
+async function ensureDirectories() {
+  await fsPromises.mkdir(uploadsDir, { recursive: true });
+  await fsPromises.mkdir(convertedDir, { recursive: true });
+}
 
-const allowedOrigins = [
-  ...(process.env.FRONTEND_URL
-    ? process.env.FRONTEND_URL.split(',').map(url => url.trim())
-    : ['http://localhost:5173', 'https://fileconverter-6uso.vercel.app']),
-];
-const uniqueAllowedOrigins = [...new Set(allowedOrigins)];
-if (!uniqueAllowedOrigins.includes('http://localhost:5173')) {
-  uniqueAllowedOrigins.push('http://localhost:5173');
-}
-if (!uniqueAllowedOrigins.includes('https://fileconverter-6uso.vercel.app')) {
-  uniqueAllowedOrigins.push('https://fileconverter-6uso.vercel.app');
-}
+const defaultOrigins =
+  process.env.NODE_ENV === 'production'
+    ? ['https://fileconverter-6uso.vercel.app']
+    : [
+        'http://localhost:5173',
+        'http://127.0.0.1:5173',
+        'http://localhost:4173',
+        'http://127.0.0.1:4173',
+        'https://fileconverter-6uso.vercel.app',
+      ];
+
+const envOrigins = process.env.FRONTEND_URL
+  ? process.env.FRONTEND_URL.split(',').map((u) => u.trim()).filter(Boolean)
+  : [];
+
+const uniqueAllowedOrigins = [...new Set([...envOrigins, ...defaultOrigins])];
 
 const corsOptions = {
   origin: (origin, callback) => {
     if (!origin || uniqueAllowedOrigins.includes(origin)) {
       callback(null, true);
     } else {
-      console.error(`CORS request blocked from origin: ${origin}. Allowed origins: ${uniqueAllowedOrigins.join(', ')}`);
-      callback(new Error('Not allowed by CORS'));
+      callback(new HttpError(403, 'Origin is not allowed by CORS policy.'));
     }
   },
   methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type'],
   credentials: true,
-  preflightContinue: false,
   optionsSuccessStatus: 204,
 };
 
 app.use(cors(corsOptions));
 
 app.use((req, res, next) => {
-  console.log(`[${new Date().toISOString()}] ${req.method} ${req.url} from ${req.get('Origin') || 'unknown'}`);
-  res.setHeader('X-Powered-By', 'File-Converter');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  console.log(`[${new Date().toISOString()}] ${req.method} ${req.url}`);
   next();
 });
 
 app.get('/', (req, res) => {
   res.status(200).json({
     message: 'File Converter Backend is running',
-    version: '1.0.0',
-    allowedOrigins: uniqueAllowedOrigins,
+    version: '1.1.0',
     timestamp: new Date().toISOString(),
   });
 });
@@ -171,743 +262,722 @@ app.get('/', (req, res) => {
 app.get('/api/test', (req, res) => {
   res.status(200).json({
     message: 'Server is running',
-    allowedOrigins: uniqueAllowedOrigins,
-    nodeVersion: process.version,
     timestamp: new Date().toISOString(),
   });
 });
 
-const allFormats = [
-  'bmp', 'eps', 'gif', 'ico', 'png', 'svg', 'tga', 'tiff', 'wbmp', 'webp', 'jpg', 'jpeg',
-  'pdf', 'docx', 'txt', 'rtf', 'odt', 'doc', 'html', 'ppt', 'pptx', 'xlsx',
-  'mp3', 'wav', 'aac', 'flac', 'ogg', 'opus', 'wma', 'aiff', 'm4v', 'mmf', '3g2',
-  'mp4', 'avi', 'mov', 'webm', 'mkv', 'flv', 'wmv', '3gp', 'mpg', 'ogv',
-  'zip', '7z'
-];
-
-const supportedFormats = {
-  image: ['bmp', 'eps', 'ico', 'svg', 'tga', 'wbmp', 'jpg', 'png', 'gif', 'tiff', 'webp', 'pdf'],
-  compressor: ['jpg', 'png', 'svg', 'pdf'],
-  pdfs: ['jpg', 'png', 'gif', 'docx', 'txt', 'rtf', 'odt'],
-  audio: ['mp3', 'wav', 'aac', 'flac', 'ogg', 'opus', 'wma', 'aiff', 'm4v', 'mmf', '3g2'],
-  video: ['mp4', 'avi', 'mov', 'webm', 'mkv', 'flv', 'wmv', '3gp', 'mpg', 'ogv'],
-  document: ['docx', 'pdf', 'txt', 'rtf', 'odt'],
-  archive: ['zip', '7z']
-};
-
-const supportedImageToPdfFormats = ['jpg', 'jpeg', 'png'];
+app.get('/health', (req, res) => {
+  res.status(200).json({
+    status: 'OK',
+    timestamp: new Date().toISOString(),
+  });
+});
 
 const upload = multer({
-  dest: 'uploads/',
-  limits: { fileSize: 100 * 1024 * 1024 },
+  dest: uploadsDir,
+  limits: {
+    fileSize: 100 * 1024 * 1024,
+    files: 5,
+  },
   fileFilter: (req, file, cb) => {
-    const allowedExtensions = allFormats.map(ext => `.${ext.toLowerCase()}`);
-    const ext = path.extname(file.originalname).toLowerCase();
-    if (allowedExtensions.includes(ext)) {
+    const ext = path.extname(file.originalname).toLowerCase().slice(1);
+    if (allFormats.includes(ext)) {
       cb(null, true);
+    } else if (['epub', 'mobi', 'azw3', 'fb2', 'lit', 'lrf', 'pdb', 'tcr'].includes(ext)) {
+      cb(new HttpError(400, 'Ebook conversions require desktop Calibre and are currently unavailable on the hosted server.'), false);
     } else {
-      cb(new Error(`Unsupported file type: ${ext}. Supported types: ${allFormats.join(', ')}`), false);
+      cb(new HttpError(400, `Unsupported file type: .${ext || 'unknown'}.`), false);
     }
   },
 });
 
-const uploadsDir = path.join(__dirname, 'uploads');
-const convertedDir = path.join(__dirname, 'converted');
-
-async function ensureDirectories() {
-  try {
-    await fsPromises.mkdir(uploadsDir, { recursive: true });
-    await fsPromises.mkdir(convertedDir, { recursive: true });
-    console.log('Directories created:', { uploadsDir, convertedDir });
-  } catch (err) {
-    console.error('Error creating directories:', err.message, err.stack);
-    throw new Error('Failed to initialize server directories.');
-  }
-}
-
-app.get('/health', (req, res) => {
-  res.status(200).json({ status: 'OK', allowedOrigins: uniqueAllowedOrigins, timestamp: new Date().toISOString() });
-});
-
-async function validateImage(inputPath) {
-  try {
-    const buffer = await fsPromises.readFile(inputPath);
-    const type = await fileTypeFromBuffer(buffer);
-    if (!type || !supportedImageToPdfFormats.includes(type.ext.toLowerCase())) {
-      throw new Error(`Invalid or unsupported image format: ${type ? type.ext : 'unknown'}. Supported formats: ${supportedImageToPdfFormats.join(', ')}`);
-    }
-    console.log(`Image validation successful for ${inputPath}: ${type.ext}`);
-    return true;
-  } catch (err) {
-    console.error(`Image validation failed for ${inputPath}: ${err.message}`);
-    return false;
-  }
-}
-
 async function validatePDF(inputPath) {
+  let raw;
   try {
-    const dataBuffer = await fsPromises.readFile(inputPath);
-    const data = await pdfParse(dataBuffer);
-    console.log(`PDF validation successful for ${inputPath}`);
-    return { isValid: true, text: data.text };
-  } catch (err) {
-    console.error(`PDF validation failed for ${inputPath}: ${err.message}`);
+    raw = await fsPromises.readFile(inputPath);
+  } catch {
     return { isValid: false, text: '' };
   }
-}
 
-async function compressPDF(inputPath, outputPath, quality = 80) {
+  let isValid = false;
   try {
-    const { isValid } = await validatePDF(inputPath);
-    if (!isValid) {
-      throw new Error(`Invalid or corrupted PDF file: ${inputPath}`);
-    }
-
-    // Try Ghostscript first for best compression
-    try {
-      let pdfSetting;
-      if (quality >= 80) {
-        pdfSetting = 'prepress';
-      } else if (quality >= 60) {
-        pdfSetting = 'printer';
-      } else {
-        pdfSetting = 'screen';
-      }
-      const gsCommand = `gs -sDEVICE=pdfwrite -dCompatibilityLevel=1.4 -dPDFSETTINGS=/${pdfSetting} -dNOPAUSE -dQUIET -dBATCH -sOutputFile="${outputPath}" "${inputPath}"`;
-      await execPromise(gsCommand);
-      await fsPromises.access(outputPath);
-      console.log(`PDF compression completed with Ghostscript: ${outputPath}`);
-      return;
-    } catch (gsErr) {
-      console.warn(`Ghostscript not available, using pdf-lib fallback: ${gsErr.message}`);
-    }
-
-    // Fallback: Use pdf-lib to copy pages (basic compression via re-serialization)
-    const inputData = await fsPromises.readFile(inputPath);
-    const srcDoc = await PDFDocument.load(inputData);
-    const pdfDoc = await PDFDocument.create();
-    const pages = await pdfDoc.copyPages(srcDoc, srcDoc.getPageIndices());
-    pages.forEach((page) => pdfDoc.addPage(page));
-    const compressedBytes = await pdfDoc.save();
-    await fsPromises.writeFile(outputPath, compressedBytes);
-    console.log(`PDF compression completed with pdf-lib: ${outputPath}`);
+    await PDFDocument.load(raw, { ignoreEncryption: true });
+    isValid = true;
   } catch (err) {
-    console.error(`PDF compression failed: ${err.message}`);
-    throw new Error(`Failed to compress PDF: ${err.message}`);
+    console.error(`pdf-lib validation failed: ${err.message}`);
+    return { isValid: false, text: '' };
   }
-}
 
-async function convertImageToPDF(inputPath, outputPath) {
+  // Prefer Poppler pdftotext (handles PDF 1.5-2.0 object streams natively)
   try {
-    const isValidImage = await validateImage(inputPath);
-    if (!isValidImage) {
-      throw new Error(`Invalid image file: ${inputPath}`);
-    }
-    const imgStream = fs.createReadStream(inputPath);
-    const pdfStream = fs.createWriteStream(outputPath);
-    await new Promise((resolve, reject) => {
-      imgToPDF([inputPath], 'A4').pipe(pdfStream);
-      pdfStream.on('finish', () => {
-        console.log(`Converted image to PDF: ${outputPath}`);
-        resolve();
-      });
-      pdfStream.on('error', (err) => {
-        console.error(`PDF stream error: ${err.message}`);
-        reject(new Error(`Failed to write PDF: ${err.message}`));
-      });
-      imgStream.on('error', (err) => {
-        console.error(`Image stream error: ${err.message}`);
-        reject(new Error(`Failed to read image: ${err.message}`));
-      });
+    const { stdout } = await execFilePromise('pdftotext', [inputPath, '-'], {
+      timeout: 15000,
+      maxBuffer: 25 * 1024 * 1024,
     });
-  } catch (err) {
-    console.error(`Image to PDF conversion failed: ${err.message}`);
-    throw new Error(`Failed to convert image to PDF: ${err.message}`);
+    return { isValid, text: stdout || '' };
+  } catch {
+    // Fall back to pdf-parse if pdftotext is unavailable
   }
-}
 
-async function convertPngToGif(inputPath, outputPath) {
-  try {
-    // Use sharp for PNG to GIF conversion (no ImageMagick needed)
-    await sharp(inputPath)
-      .gif()
-      .toFile(outputPath);
-    console.log(`Converted PNG to GIF with sharp: ${outputPath}`);
-  } catch (err) {
-    console.error(`PNG to GIF conversion failed: ${err.message}`);
-    throw new Error(`Failed to convert PNG to GIF: ${err.message}`);
-  }
-}
-
-async function convertImage(inputPath, outputPath, format) {
-  const imageFormats = ['bmp', 'eps', 'gif', 'ico', 'png', 'svg', 'tga', 'tiff', 'wbmp', 'webp', 'jpg', 'jpeg'];
-  const inputExt = path.extname(inputPath).toLowerCase().slice(1);
-  if (!imageFormats.includes(inputExt) && ['pdf', 'docx'].includes(inputExt)) {
-    throw new Error(`Image conversion from ${inputExt} to ${format} is not supported. Please use the document or pdfs conversion type.`);
-  }
-  if (imageFormats.includes(format)) {
-    await sharp(inputPath)
-      .toFormat(format)
-      .toFile(outputPath);
-    console.log(`Image conversion completed: ${outputPath}`);
-  } else if (format === 'pdf') {
-    await convertImageToPDF(inputPath, outputPath);
-    console.log(`Image conversion to ${format} completed: ${outputPath}`);
-  } else {
-    throw new Error(`Unsupported image output format: ${format}`);
-  }
-}
-
-async function convertPdfToDocx(inputPath, outputPath) {
-  try {
-    console.log(`Converting PDF to DOCX using pdf-parse: ${inputPath}`);
-    const dataBuffer = await fsPromises.readFile(inputPath);
-    let extractedText = '';
+  if (pdfParse) {
     try {
-      const data = await pdfParse(dataBuffer);
-      extractedText = data.text || '';
-    } catch (parseErr) {
-      console.warn(`pdf-parse failed: ${parseErr.message}`);
+      const dataBuffer = await readUnpooledPdfUint8Array(inputPath);
+      const data = await pdfParse(Buffer.from(dataBuffer.buffer, dataBuffer.byteOffset, dataBuffer.byteLength));
+      return { isValid, text: data.text || '' };
+    } catch (err) {
+      console.warn(`pdf-parse fallback failed: ${err.message}`);
     }
+  }
 
-    if (!extractedText.trim()) {
-      throw new Error('No text content found in the PDF. This PDF may contain only images/scanned content.');
-    }
+  return { isValid, text: '' };
+}
 
-    // Split text into paragraphs and create a proper DOCX document
-    const paragraphs = extractedText.split(/\n+/).filter(line => line.trim()).map(line =>
-      new Paragraph({
-        children: [new TextRun({ text: line.trim(), size: 24 })],
-        spacing: { after: 120 },
-      })
+async function createDocxFromText(text, outputPath) {
+  const paragraphs = String(text || '')
+    .split(/\r?\n+/)
+    .filter((line) => line.trim())
+    .map(
+      (line) =>
+        new Paragraph({
+          children: [new TextRun({ text: line.trim(), size: 24 })],
+          spacing: { after: 120 },
+        })
     );
 
-    const doc = new Document({
-      sections: [{
+  const doc = new Document({
+    sections: [
+      {
         properties: {},
-        children: paragraphs.length > 0 ? paragraphs : [new Paragraph({ children: [new TextRun('(No text content found)')] })],
-      }],
-    });
-    const buffer = await Packer.toBuffer(doc);
-    await fsPromises.writeFile(outputPath, buffer);
-    console.log(`PDF to DOCX conversion completed: ${outputPath}`);
-  } catch (err) {
-    console.error(`PDF to DOCX conversion failed: ${err.message}`);
-    throw new Error(`Failed to convert PDF to DOCX: ${err.message}`);
-  }
+        children:
+          paragraphs.length > 0
+            ? paragraphs
+            : [new Paragraph({ children: [new TextRun('(No text content found)')] })],
+      },
+    ],
+  });
+  const buffer = await Packer.toBuffer(doc);
+  await fsPromises.writeFile(outputPath, buffer);
 }
 
-async function convertPdfToTextBasedDocument(inputPath, outputPath, format) {
-  try {
-    console.log(`Converting PDF to ${format.toUpperCase()} using pdf-parse: ${inputPath}`);
-    const dataBuffer = await fsPromises.readFile(inputPath);
-    let extractedText = '';
-    try {
-      const data = await pdfParse(dataBuffer);
-      extractedText = data.text || '';
-    } catch (parseErr) {
-      console.warn(`pdf-parse failed: ${parseErr.message}`);
-    }
+async function createOdtFromText(text, outputPath) {
+  await new Promise((resolve, reject) => {
+    const output = fs.createWriteStream(outputPath);
+    const archive = archiver('zip', { zlib: { level: 9 } });
 
-    if (!extractedText.trim()) {
-      throw new Error('No text content found in the PDF. This PDF may contain only images/scanned content.');
-    }
+    output.on('close', resolve);
+    output.on('error', reject);
+    archive.on('error', reject);
 
-    if (format === 'txt') {
-      await fsPromises.writeFile(outputPath, extractedText);
-    } else if (format === 'rtf') {
-      const rtfContent = `{\\rtf1\\ansi\\ansicpg1252\\deff0\\nouicompat{\\fonttbl{\\f0\\fnil\\fcharset0 Calibri;}}\n{\\*\\generator custom;}\n\\f0\\fs22 ${extractedText.replace(/\\/g, '\\\\').replace(/\\{/g, '\\\\{').replace(/\\}/g, '\\\\}').replace(/\n/g, '\\par\n')}\n}`;
-      await fsPromises.writeFile(outputPath, rtfContent);
-    } else if (format === 'odt') {
-      await new Promise((resolve, reject) => {
-        const output = fs.createWriteStream(outputPath);
-        const archive = archiver('zip', { zlib: { level: 9 } });
+    archive.pipe(output);
+    archive.append('application/vnd.oasis.opendocument.text', { name: 'mimetype', store: true });
 
-        output.on('close', resolve);
-        archive.on('error', reject);
+    const lines = String(text || '')
+      .split(/\r?\n/)
+      .map((line) => `<text:p>${escapeXmlText(line)}</text:p>`)
+      .join('');
 
-        archive.pipe(output);
-        archive.append('application/vnd.oasis.opendocument.text', { name: 'mimetype', store: true });
-        
-        const contentXml = `<?xml version="1.0" encoding="UTF-8"?>
+    const contentXml = `<?xml version="1.0" encoding="UTF-8"?>
 <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
   <office:body>
-    <office:text>
-      ${extractedText.split('\n').map(line => `<text:p>${line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</text:p>`).join('')}
-    </office:text>
+    <office:text>${lines}</office:text>
   </office:body>
 </office:document-content>`;
-        
-        archive.append(contentXml, { name: 'content.xml' });
-        
-        const manifestXml = `<?xml version="1.0" encoding="UTF-8"?>
+
+    const manifestXml = `<?xml version="1.0" encoding="UTF-8"?>
 <manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">
   <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/>
   <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>
 </manifest:manifest>`;
 
-        archive.append(manifestXml, { name: 'META-INF/manifest.xml' });
-        archive.finalize();
-      });
+    archive.append(contentXml, { name: 'content.xml' });
+    archive.append(manifestXml, { name: 'META-INF/manifest.xml' });
+    archive.finalize();
+  });
+}
+
+async function createPdfFromText(text, outputPath) {
+  const pdfDoc = await PDFDocument.create();
+  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const fontSize = 11;
+  const margin = 48;
+  const lineHeight = 16;
+
+  let page = pdfDoc.addPage([612, 792]);
+  const { width, height } = page.getSize();
+  const maxWidth = width - margin * 2;
+  let y = height - margin;
+
+  const sanitizeForWinAnsi = (line) => line.replace(/[^\x20-\x7E\xA0-\xFF]/g, ' ');
+  const paragraphs = String(text || '').split(/\r?\n/);
+
+  for (const rawParagraph of paragraphs) {
+    const words = sanitizeForWinAnsi(rawParagraph).split(/\s+/).filter(Boolean);
+    if (words.length === 0) {
+      y -= lineHeight;
+      if (y < margin) {
+        page = pdfDoc.addPage([612, 792]);
+        y = height - margin;
+      }
+      continue;
     }
 
-    console.log(`PDF to ${format.toUpperCase()} conversion completed: ${outputPath}`);
-  } catch (err) {
-    console.error(`PDF to ${format.toUpperCase()} conversion failed: ${err.message}`);
-    throw new Error(`Failed to convert PDF to ${format.toUpperCase()}: ${err.message}`);
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (font.widthOfTextAtSize(candidate, fontSize) <= maxWidth) {
+        current = candidate;
+      } else {
+        if (current) {
+          page.drawText(current, { x: margin, y, size: fontSize, font, color: rgb(0.08, 0.08, 0.08) });
+          y -= lineHeight;
+          if (y < margin) {
+            page = pdfDoc.addPage([612, 792]);
+            y = height - margin;
+          }
+        }
+        current = word;
+      }
+    }
+    if (current) {
+      page.drawText(current, { x: margin, y, size: fontSize, font, color: rgb(0.08, 0.08, 0.08) });
+      y -= lineHeight;
+      if (y < margin) {
+        page = pdfDoc.addPage([612, 792]);
+        y = height - margin;
+      }
+    }
+  }
+
+  const pdfBytes = await pdfDoc.save();
+  await fsPromises.writeFile(outputPath, pdfBytes);
+}
+
+async function writeTextAsFormat(text, outputPath, format) {
+  if (format === 'txt') {
+    await fsPromises.writeFile(outputPath, text, 'utf8');
+  } else if (format === 'docx') {
+    await createDocxFromText(text, outputPath);
+  } else if (format === 'rtf') {
+    const rtf = `{\\rtf1\\ansi\\ansicpg1252\\deff0\\nouicompat{\\fonttbl{\\f0\\fnil\\fcharset0 Calibri;}}\n\\f0\\fs22 ${escapeRtfText(text)}\n}`;
+    await fsPromises.writeFile(outputPath, rtf, 'utf8');
+  } else if (format === 'odt') {
+    await createOdtFromText(text, outputPath);
+  } else if (format === 'pdf') {
+    await createPdfFromText(text, outputPath);
+  } else {
+    throw new HttpError(400, `Unsupported document output format: ${format}.`);
   }
 }
 
-async function convertPdfToImage(inputPath, outputPath, format) {
+async function compressPDF(inputPath, outputPath, quality = 80, displayName = 'file.pdf') {
   const { isValid } = await validatePDF(inputPath);
   if (!isValid) {
-    throw new Error(`Invalid or corrupted PDF file: ${inputPath}`);
+    throw new HttpError(400, `Invalid or corrupted PDF file: ${displayName}.`);
   }
 
-  // Try poppler (pdftoppm) first
   try {
-    const outputBaseName = path.basename(outputPath, `.${format}`);
-    const tempOutputPath = path.join(convertedDir, outputBaseName);
-    if (format === 'gif') {
-      // PDF -> PNG -> GIF
-      const tempPngPath = path.join(convertedDir, `${outputBaseName}.png`);
-      await execPromise(`pdftoppm -png -singlefile "${inputPath}" "${tempOutputPath}"`);
-      if (await fsPromises.access(tempPngPath).then(() => true).catch(() => false)) {
-        await convertPngToGif(tempPngPath, outputPath);
-        await fsPromises.unlink(tempPngPath).catch(err => console.error(`Error cleaning up temp PNG: ${err.message}`));
-      } else {
-        throw new Error('pdftoppm output not found');
-      }
-    } else {
-      const formatOption = format === 'jpg' ? '-jpeg' : `-${format}`;
-      await execPromise(`pdftoppm ${formatOption} -singlefile "${inputPath}" "${tempOutputPath}"`);
-      const generatedPath = path.join(convertedDir, `${outputBaseName}.${format}`);
-      if (await fsPromises.access(generatedPath).then(() => true).catch(() => false)) {
-        await fsPromises.rename(generatedPath, outputPath);
-      } else {
-        throw new Error('pdftoppm output not found');
-      }
+    const pdfSetting = quality >= 80 ? 'prepress' : quality >= 60 ? 'printer' : 'screen';
+    await execFilePromise('gs', [
+      '-sDEVICE=pdfwrite',
+      '-dCompatibilityLevel=1.4',
+      `-dPDFSETTINGS=/${pdfSetting}`,
+      '-dNOPAUSE',
+      '-dQUIET',
+      '-dBATCH',
+      `-sOutputFile=${outputPath}`,
+      inputPath,
+    ]);
+    await fsPromises.access(outputPath);
+    return;
+  } catch (gsErr) {
+    console.warn(`Ghostscript unavailable, using pdf-lib fallback: ${gsErr.message}`);
+  }
+
+  const inputData = await readUnpooledPdfUint8Array(inputPath);
+  const srcDoc = await PDFDocument.load(inputData);
+  const pdfDoc = await PDFDocument.create();
+  const pages = await pdfDoc.copyPages(srcDoc, srcDoc.getPageIndices());
+  pages.forEach((page) => pdfDoc.addPage(page));
+  const compressedBytes = await pdfDoc.save({ useObjectStreams: true });
+  await fsPromises.writeFile(outputPath, compressedBytes);
+}
+
+async function convertImageToPDF(inputPath, outputPath, displayName = 'image') {
+  let imagePathForPdf = inputPath;
+  let tempRasterPath = null;
+
+  try {
+    const buffer = await fsPromises.readFile(inputPath);
+    const detected = await fileTypeFromBuffer(buffer);
+    const isSvgText = !detected && /^\s*(<\?xml[\s\S]*?)?<svg[\s>]/i.test(buffer.toString('utf8', 0, 512));
+
+    if (!detected && !isSvgText) {
+      throw new HttpError(400, `Invalid or unsupported image file: ${displayName}.`);
     }
-    console.log(`PDF to ${format} conversion completed with poppler: ${outputPath}`);
+
+    if (!detected || !DIRECT_IMAGE_TO_PDF_FORMATS.includes(detected.ext.toLowerCase())) {
+      // Rasterize GIF/WEBP/SVG/TIFF/BMP etc. to PNG first so image-to-pdf handles them cleanly
+      tempRasterPath = path.join(uploadsDir, `raster_${crypto.randomUUID()}.png`);
+      await sharp(inputPath).png().toFile(tempRasterPath);
+      imagePathForPdf = tempRasterPath;
+    }
+
+    await new Promise((resolve, reject) => {
+      const pdfStream = fs.createWriteStream(outputPath);
+      pdfStream.on('finish', resolve);
+      pdfStream.on('error', (err) => reject(new Error(`Failed to write PDF: ${err.message}`)));
+      try {
+        imgToPDF([imagePathForPdf], 'A4').pipe(pdfStream);
+      } catch (err) {
+        reject(err);
+      }
+    });
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    throw new HttpError(400, `Failed to convert "${displayName}" to PDF: ${err.message}`);
+  } finally {
+    if (tempRasterPath) {
+      await cleanupFiles([tempRasterPath]);
+    }
+  }
+}
+
+async function convertImage(inputPath, outputPath, format, displayName) {
+  if (SHARP_IMAGE_OUTPUTS.includes(format)) {
+    try {
+      await sharp(inputPath).toFormat(format).toFile(outputPath);
+    } catch {
+      throw new HttpError(400, `Unable to convert "${displayName}" to ${format.toUpperCase()}. Ensure the file is a valid image.`);
+    }
+  } else if (format === 'pdf') {
+    await convertImageToPDF(inputPath, outputPath, displayName);
+  } else {
+    throw new HttpError(400, `Unsupported image output format: ${format}.`);
+  }
+}
+
+async function convertPdfToImage(inputPath, outputPath, format, displayName) {
+  const { isValid } = await validatePDF(inputPath);
+  if (!isValid) {
+    throw new HttpError(400, `Invalid or corrupted PDF file: ${displayName}.`);
+  }
+
+  const tempBase = path.join(convertedDir, `poppler_${crypto.randomUUID()}`);
+  try {
+    if (format === 'gif') {
+      const tempPngPath = `${tempBase}.png`;
+      await execFilePromise('pdftoppm', ['-png', '-singlefile', inputPath, tempBase]);
+      await sharp(tempPngPath).gif().toFile(outputPath);
+      await cleanupFiles([tempPngPath]);
+      return;
+    }
+
+    const formatOption = format === 'jpg' ? '-jpeg' : `-${format}`;
+    await execFilePromise('pdftoppm', [formatOption, '-singlefile', inputPath, tempBase]);
+    const generatedExt = format === 'jpg' ? 'jpg' : format;
+    const generatedPath = `${tempBase}.${generatedExt}`;
+    await fsPromises.rename(generatedPath, outputPath);
     return;
   } catch (popplerErr) {
-    console.warn(`Poppler not available, trying pdf2pic+sharp fallback: ${popplerErr.message}`);
+    console.warn(`Poppler failed, trying pdf2pic fallback: ${popplerErr.message}`);
+    await cleanupFiles([`${tempBase}.png`, `${tempBase}.jpg`, `${tempBase}.jpeg`]);
   }
 
-  // Fallback: Use pdf2pic (which uses sharp internally)
   try {
-    const options = {
+    const tempFilename = `pdf2pic_${crypto.randomUUID()}`;
+    const converter = fromPath(inputPath, {
       density: 150,
-      saveFilename: `temp_${Date.now()}`,
+      saveFilename: tempFilename,
       savePath: convertedDir,
       format: format === 'gif' ? 'png' : format,
       width: 1200,
       height: 1600,
-    };
-    const converter = fromPath(inputPath, options);
-    const result = await converter(1); // Convert first page
-    if (result && result.path) {
-      if (format === 'gif') {
-        await convertPngToGif(result.path, outputPath);
-        await fsPromises.unlink(result.path).catch(() => {});
-      } else {
-        await fsPromises.rename(result.path, outputPath);
-      }
-      console.log(`PDF to ${format} conversion completed with pdf2pic: ${outputPath}`);
+    });
+    const result = await converter(1);
+    if (!result || !result.path) {
+      throw new Error('pdf2pic returned no output.');
+    }
+    if (format === 'gif') {
+      await sharp(result.path).gif().toFile(outputPath);
+      await cleanupFiles([result.path]);
     } else {
-      throw new Error('pdf2pic returned no result');
+      await fsPromises.rename(result.path, outputPath);
     }
   } catch (pdf2picErr) {
-    console.error(`pdf2pic fallback also failed: ${pdf2picErr.message}`);
-    throw new Error(`PDF to image conversion failed. Please install poppler-utils for reliable PDF to image conversion. Error: ${pdf2picErr.message}`);
+    console.error(`pdf2pic fallback failed: ${pdf2picErr.message}`);
+    throw new HttpError(500, 'PDF to image conversion failed on the server.');
   }
 }
 
-async function convertPdf(inputPath, outputPath, format, originalName) {
-  const inputExt = path.extname(originalName).toLowerCase().slice(1);
-  console.log(`Extracted input extension from originalName ${originalName}: ${inputExt}`);
+async function convertPdf(inputPath, outputPath, format, displayName) {
+  const inputExt = path.extname(displayName).toLowerCase().slice(1);
   if (inputExt !== 'pdf') {
-    throw new Error(`PDF conversion only supports PDF input files. Got ${inputExt}.`);
+    throw new HttpError(400, `Expected a PDF file for this conversion, received .${inputExt || 'unknown'}.`);
   }
-  if (['jpg', 'png', 'gif'].includes(format)) {
-    await convertPdfToImage(inputPath, outputPath, format);
-  } else if (format === 'docx') {
-    await convertPdfToDocx(inputPath, outputPath);
-  } else if (['txt', 'rtf', 'odt'].includes(format)) {
-    await convertPdfToTextBasedDocument(inputPath, outputPath, format);
-  } else {
-    throw new Error(`Unsupported PDF output format: ${format}`);
-  }
-}
 
-async function convertDocument(inputPath, outputPath, format, originalName) {
-  const inputExt = path.extname(originalName).toLowerCase().slice(1);
-  const supportedDocumentFormats = ['docx', 'pdf', 'txt', 'rtf', 'odt'];
-  if (['bmp', 'eps', 'gif', 'ico', 'png', 'svg', 'tga', 'tiff', 'wbmp', 'webp', 'jpg', 'jpeg'].includes(inputExt)) {
-    if (format !== 'pdf') {
-      throw new Error(`Image to ${format} conversion is not supported in document type. Use image type for PDF output.`);
-    }
-    await convertImageToPDF(inputPath, outputPath);
-    console.log(`Image to PDF conversion completed: ${outputPath}`);
+  if (['jpg', 'png', 'gif'].includes(format)) {
+    await convertPdfToImage(inputPath, outputPath, format, displayName);
     return;
   }
-  if (!supportedDocumentFormats.includes(format)) {
-    throw new Error(`Unsupported output document format: ${format}. Supported formats: ${supportedDocumentFormats.join(', ')}`);
+
+  const { isValid, text } = await validatePDF(inputPath);
+  if (!isValid) {
+    throw new HttpError(400, `Invalid or corrupted PDF file: ${displayName}.`);
   }
-  if (inputExt !== 'pdf') {
-    throw new Error(`Document conversion only supports PDF input files. Got ${inputExt}.`);
+  if (!text.trim()) {
+    throw new HttpError(400, `No extractable text found in "${displayName}". Scanned/image-only PDFs can be converted to PNG/JPG/GIF.`);
   }
-  if (format === 'docx') {
-    await convertPdfToDocx(inputPath, outputPath);
-  } else if (['txt', 'rtf', 'odt'].includes(format)) {
-    await convertPdfToTextBasedDocument(inputPath, outputPath, format);
-  } else {
-    await fsPromises.copyFile(inputPath, outputPath);
-    console.log(`Document copied (no conversion needed): ${outputPath}`);
+  await writeTextAsFormat(text, outputPath, format);
+}
+
+async function convertDocument(inputPath, outputPath, format, displayName) {
+  const inputExt = path.extname(displayName).toLowerCase().slice(1);
+
+  if (IMAGE_INPUT_FORMATS.includes(inputExt)) {
+    if (format !== 'pdf') {
+      throw new HttpError(400, `Image to ${format.toUpperCase()} is not supported under document conversion.`);
+    }
+    await convertImageToPDF(inputPath, outputPath, displayName);
+    return;
   }
+
+  if (inputExt === format) {
+    throw new HttpError(400, `Source and target format are both ${format.toUpperCase()}. Choose a different output format.`);
+  }
+
+  if (inputExt === 'pdf') {
+    await convertPdf(inputPath, outputPath, format, displayName);
+    return;
+  }
+
+  if (inputExt === 'txt') {
+    const content = await fsPromises.readFile(inputPath, 'utf8');
+    if (!content.trim()) {
+      throw new HttpError(400, `"${displayName}" is empty.`);
+    }
+    await writeTextAsFormat(content, outputPath, format);
+    return;
+  }
+
+  throw new HttpError(
+    400,
+    `Converting .${inputExt} requires LibreOffice on the server. Currently supported document inputs are PDF and TXT.`
+  );
 }
 
 async function convertMedia(inputPath, outputPath, format) {
-  return new Promise((resolve, reject) => {
-    ffmpeg(inputPath)
+  let command;
+  const job = new Promise((resolve, reject) => {
+    command = ffmpeg(inputPath)
       .toFormat(format)
-      .on('end', () => {
-        console.log(`Media conversion completed: ${outputPath}`);
-        resolve();
-      })
-      .on('error', (err) => {
-        console.error(`Media conversion error: ${err.message}`);
-        reject(new Error(`Media conversion failed: ${err.message}`));
-      })
-      .save(outputPath);
+      .on('end', () => resolve())
+      .on('error', (err) => reject(new HttpError(400, `Media conversion failed: ${err.message}`)));
+    command.save(outputPath);
+  });
+  return withTimeout(job, conversionTimeout, () => {
+    if (command && typeof command.kill === 'function') {
+      command.kill('SIGKILL');
+    }
   });
 }
 
-async function convertArchive(inputPath, outputPath, format) {
+async function convertArchive(inputPath, outputPath, format, displayName) {
   if (format === 'zip') {
-    // Use archiver for ZIP (no external tools needed)
+    const entryName = path.basename(displayName || 'file');
     return new Promise((resolve, reject) => {
       const output = fs.createWriteStream(outputPath);
       const archive = archiver('zip', { zlib: { level: 9 } });
-      output.on('close', () => {
-        console.log(`Archive conversion completed (${archive.pointer()} bytes): ${outputPath}`);
-        resolve();
-      });
-      archive.on('error', (err) => {
-        console.error(`Archive conversion error: ${err.message}`);
-        reject(new Error(`Archive conversion failed: ${err.message}`));
-      });
+      output.on('close', resolve);
+      output.on('error', reject);
+      archive.on('error', (err) => reject(new Error(`Archive conversion failed: ${err.message}`)));
       archive.pipe(output);
-      archive.file(inputPath, { name: path.basename(inputPath) });
+      archive.file(inputPath, { name: entryName });
       archive.finalize();
     });
-  } else if (format === '7z') {
-    // Use node-7z with 7zip-bin (no system 7-zip required)
+  }
+
+  if (format === '7z') {
     return new Promise((resolve, reject) => {
-      sevenZip.add(outputPath, inputPath, { $bin: sevenBin.path7za, $raw: ['-t' + format] })
-        .on('end', () => {
-          console.log(`Archive conversion completed: ${outputPath}`);
-          resolve();
-        })
-        .on('error', (err) => {
-          console.error(`Archive conversion error: ${err.message}`);
-          reject(new Error(`Archive conversion failed: ${err.message}`));
-        });
+      const stream = sevenZip.add(outputPath, inputPath, { $bin: sevenBin.path7za, $raw: ['-t7z'] });
+      stream.on('end', resolve);
+      stream.on('error', (err) => reject(new Error(`Archive conversion failed: ${err.message}`)));
     });
-  } else {
-    throw new Error(`Unsupported archive format: ${format}`);
-  }
-}
-
-async function convertEbook(inputPath, outputPath, format) {
-  throw new Error("Ebook conversions are disabled as they require desktop Calibre, which is incompatible with this deployment environment.");
-}
-
-async function convertCompressor(inputPath, outputPath, format, quality = 80) {
-  format = format.toLowerCase();
-  if (!SUPPORTED_COMPRESS_FORMATS.includes(format)) {
-    throw new Error("Image compression is only supported for JPG, PNG, GIF, SVG, or PDF files.");
   }
 
-  if (format === 'pdf') {
-    await compressPDF(inputPath, outputPath, quality);
+  throw new HttpError(400, `Unsupported archive format: ${format}.`);
+}
+
+function minifySvgContent(svgText) {
+  const minified = svgText
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/>\s+</g, '><')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return minified.length < svgText.length ? minified : svgText;
+}
+
+async function convertCompressor(inputPath, outputPath, format, quality = 80, displayName = 'file') {
+  const normalized = format.toLowerCase();
+  const clampedQuality = Math.min(100, Math.max(10, Number(quality) || 80));
+
+  if (!SUPPORTED_COMPRESS_FORMATS.includes(normalized)) {
+    throw new HttpError(400, 'Compression is only supported for JPG, JPEG, PNG, GIF, SVG, or PDF files.');
+  }
+
+  if (normalized === 'pdf') {
+    await compressPDF(inputPath, outputPath, clampedQuality, displayName);
+    return;
+  }
+
+  if (normalized === 'svg') {
+    const raw = await fsPromises.readFile(inputPath, 'utf8');
+    if (!/<svg[\s>]/i.test(raw)) {
+      throw new HttpError(400, `Invalid SVG file: ${displayName}.`);
+    }
+    const output = minifySvgContent(raw);
+    await fsPromises.writeFile(outputPath, output, 'utf8');
     return;
   }
 
   try {
     const image = sharp(inputPath);
-    switch (format) {
-      case "jpg":
-      case "jpeg":
-        await image.jpeg({ quality }).toFile(outputPath);
-        break;
-      case "png":
-        await image.png({ quality }).toFile(outputPath);
-        break;
-      case "gif":
-        await image.gif().toFile(outputPath);
-        break;
-      case "svg":
-        await fsPromises.copyFile(inputPath, outputPath);
-        break;
-      default:
-        throw new Error(`Unsupported format for compression: ${format}`);
+    if (normalized === 'jpg' || normalized === 'jpeg') {
+      await image.jpeg({ quality: clampedQuality }).toFile(outputPath);
+    } else if (normalized === 'png') {
+      await image.png({ quality: clampedQuality, compressionLevel: 9 }).toFile(outputPath);
+    } else if (normalized === 'gif') {
+      await image.gif({ colours: clampedQuality >= 80 ? 256 : clampedQuality >= 60 ? 128 : 64 }).toFile(outputPath);
     }
-    console.log(`Compression completed with sharp: ${outputPath}`);
-  } catch (err) {
-    console.error(`Compression error with sharp: ${err.message}`);
-    throw new Error(`Failed to compress image: ${err.message}`);
+  } catch {
+    throw new HttpError(400, `Failed to compress "${displayName}". Ensure it is a valid ${normalized.toUpperCase()} file.`);
   }
 }
 
-app.post('/api/convert', upload.array('files', 5), async (req, res) => {
-  console.log('Received /api/convert request', {
-    files: req.files ? req.files.map(f => f.originalname) : [],
-    formats: req.body.formats,
-  });
-  let tempFiles = req.files ? req.files.map(f => f.path) : [];
+async function cleanupFiles(filePaths) {
+  for (const filePath of filePaths) {
+    if (!filePath) continue;
+    try {
+      await fsPromises.unlink(filePath);
+    } catch (err) {
+      if (err.code !== 'ENOENT') {
+        console.warn(`Failed to clean up temp file: ${err.message}`);
+      }
+    }
+  }
+}
+
+app.post('/api/convert', upload.array('files', 5), async (req, res, next) => {
+  const files = req.files || [];
+  const uploadedPaths = files.map((f) => path.resolve(f.path)).filter((p) => isPathInsideDir(p, uploadsDir));
+  const createdOutputs = [];
+
   try {
     await ensureDirectories();
-    const files = req.files;
+
     let formats;
     try {
       formats = JSON.parse(req.body.formats || '[]');
-      console.log('Parsed formats:', formats);
-    } catch (parseError) {
-      console.error('Error parsing formats:', parseError.message);
-      return res.status(400).json({ error: 'Invalid formats data. Please provide valid JSON.' });
+      if (!Array.isArray(formats)) throw new Error('formats must be an array');
+    } catch {
+      throw new HttpError(400, 'Invalid formats data. Please provide valid JSON array.');
     }
 
-    if (!files || files.length === 0) {
-      return res.status(400).json({ error: 'No files uploaded.' });
+    if (files.length === 0) {
+      throw new HttpError(400, 'No files uploaded.');
     }
     if (files.length > 5) {
-      return res.status(400).json({ error: 'Maximum 5 files allowed.' });
+      throw new HttpError(400, 'Maximum 5 files allowed.');
     }
     if (files.length !== formats.length) {
-      return res.status(400).json({
-        error: `Mismatch between files (${files.length}) and formats (${formats.length})`,
-      });
+      throw new HttpError(400, `Mismatch between files (${files.length}) and formats (${formats.length}).`);
     }
 
     const outputFiles = [];
+
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      const formatInfo = formats[i];
-      const inputExt = path.extname(file.originalname).toLowerCase().slice(1) || 'unknown';
-      const outputExt = formatInfo.target?.toLowerCase().split(' ')[0];
-      const conversionType = formatInfo.type;
+      const formatInfo = formats[i] || {};
+      const inputExt = path.extname(file.originalname).toLowerCase().slice(1);
+      const outputExt = String(formatInfo.target || '').toLowerCase().split(' ')[0];
+      const conversionType = String(formatInfo.type || '').toLowerCase();
 
-      if (!formatInfo.type || !outputExt) {
-        throw new Error('Invalid format information: type and target are required.');
+      if (!conversionType || !outputExt) {
+        throw new HttpError(400, 'Invalid format information: type and target are required.');
       }
-      if (!Object.keys(supportedFormats).includes(conversionType)) {
-        throw new Error(`Unsupported conversion type: ${conversionType}. Supported types: ${Object.keys(supportedFormats).join(', ')}`);
+      if (!Object.prototype.hasOwnProperty.call(supportedFormats, conversionType)) {
+        throw new HttpError(400, `Unsupported conversion type: ${conversionType}.`);
       }
       if (!supportedFormats[conversionType].includes(outputExt)) {
-        throw new Error(`Unsupported output format: ${outputExt} for type ${conversionType}. Supported formats: ${supportedFormats[conversionType].join(', ')}`);
+        throw new HttpError(
+          400,
+          `Unsupported output format: ${outputExt} for type ${conversionType}. Supported formats: ${supportedFormats[conversionType].join(', ')}`
+        );
       }
       if (!allFormats.includes(inputExt)) {
-        throw new Error(`Unsupported input format: ${inputExt}. Supported formats: ${allFormats.join(', ')}`);
+        throw new HttpError(400, `Unsupported input format: ${inputExt}.`);
       }
 
       const inputPath = path.resolve(file.path);
-      const originalBaseName = path.basename(file.originalname, path.extname(file.originalname));
-      const outputFilename = `${originalBaseName}.${outputExt}`;
-      let outputPath = path.resolve(convertedDir, outputFilename);
-
-      // Handle filename conflicts
-      let counter = 1;
-      while (await fsPromises.access(outputPath).then(() => true).catch(() => false)) {
-        outputPath = path.resolve(convertedDir, `${originalBaseName}_${counter}.${outputExt}`);
-        counter++;
+      const safeDisplayBase = sanitizeBaseName(file.originalname);
+      const internalFilename = `${safeDisplayBase}_${crypto.randomUUID().slice(0, 8)}.${outputExt}`;
+      const outputPath = path.resolve(convertedDir, internalFilename);
+      if (!isPathInsideDir(outputPath, convertedDir)) {
+        throw new HttpError(400, 'Invalid output path.');
       }
+
+      const displayOutputName = `${safeDisplayBase}.${outputExt}`;
 
       try {
-        await fsPromises.access(inputPath);
-      } catch {
-        throw new Error(`Input file not found: ${file.originalname}`);
-      }
-
-      if (conversionType === 'pdfs' && inputExt === 'pdf') {
-        const { isValid } = await validatePDF(inputPath);
-        if (!isValid) {
-          throw new Error(`Invalid or corrupted PDF file: ${file.originalname}`);
-        }
-      } else if (conversionType === 'image' && outputExt === 'pdf') {
-        const isValidImage = await validateImage(inputPath);
-        if (!isValidImage) {
-          throw new Error(`The image file must be one of the following formats: 'jpg', 'png' to convert pdf`);
-        }
-      }
-
-      console.log(`Converting ${file.originalname} to ${outputExt} (type: ${conversionType})`);
-
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => {
-        controller.abort(new Error('Conversion timed out'));
-      }, conversionTimeout);
-
-      try {
-        switch (conversionType) {
-          case 'image':
-            await convertImage(inputPath, outputPath, outputExt);
-            break;
-          case 'compressor':
-            const compressorQuality = typeof formatInfo.quality === 'number' ? formatInfo.quality : 80;
-            if (!SUPPORTED_COMPRESS_FORMATS.includes(outputExt)) {
-              throw new Error('Image compression is only supported for JPG, PNG, GIF, SVG, or PDF files.');
+        await withTimeout(
+          (async () => {
+            switch (conversionType) {
+              case 'image':
+                await convertImage(inputPath, outputPath, outputExt, file.originalname);
+                break;
+              case 'compressor': {
+                const quality = typeof formatInfo.quality === 'number' ? formatInfo.quality : 80;
+                await convertCompressor(inputPath, outputPath, outputExt, quality, file.originalname);
+                break;
+              }
+              case 'pdfs':
+                await convertPdf(inputPath, outputPath, outputExt, file.originalname);
+                break;
+              case 'audio':
+              case 'video':
+                await convertMedia(inputPath, outputPath, outputExt);
+                break;
+              case 'document':
+                await convertDocument(inputPath, outputPath, outputExt, file.originalname);
+                break;
+              case 'archive':
+                await convertArchive(inputPath, outputPath, outputExt, file.originalname);
+                break;
+              default:
+                throw new HttpError(400, `Unsupported conversion type: ${conversionType}.`);
             }
-            await convertCompressor(inputPath, outputPath, outputExt, compressorQuality);
-            break;
-          case 'pdfs':
-            await convertPdf(inputPath, outputPath, outputExt, file.originalname);
-            break;
-          case 'audio':
-          case 'video':
-            await convertMedia(inputPath, outputPath, outputExt);
-            break;
-          case 'document':
-            await convertDocument(inputPath, outputPath, outputExt, file.originalname);
-            break;
-          case 'archive':
-            await convertArchive(inputPath, outputPath, outputExt);
-            break;
-          case 'ebook':
-            await convertEbook(inputPath, outputPath, outputExt);
-            break;
-          default:
-            throw new Error(`Unsupported conversion type: ${conversionType}`);
-        }
-      } finally {
-        clearTimeout(timeoutId);
-      }
-
-      // Verify output file size
-      const stats = await fsPromises.stat(outputPath);
-      if (stats.size < 1000) {
-        console.warn(`Output file ${outputPath} is suspiciously small (${stats.size} bytes)`);
-      }
-
-      outputFiles.push({
-        path: outputPath,
-        name: path.basename(outputPath),
-        originalName: file.originalname,
-      });
-      tempFiles.push(outputPath);
-    }
-
-    res.json({
-      files: outputFiles.map(file => ({
-        name: file.name,
-        path: `/converted/${file.name}`,
-        originalName: file.originalName,
-      })),
-    });
-  } catch (error) {
-    console.error('Conversion error:', error.message, error.stack);
-    res.status(500).json({ error: error.message || 'Conversion failed.' });
-  } finally {
-    await cleanupFiles(tempFiles.filter(file => file.startsWith(uploadsDir)));
-  }
-});
-
-app.get('/converted/:filename', async (req, res) => {
-  const filename = req.params.filename;
-  const filePath = path.resolve(convertedDir, filename);
-  console.log(`Serving file: ${filePath}`);
-  try {
-    await fsPromises.access(filePath);
-    res.download(filePath, filename, async (err) => {
-      if (err) {
-        console.error('Error sending file:', err.message);
-        res.status(500).json({ error: 'Failed to send converted file.' });
-      } else {
-        console.log(`File sent successfully: ${filePath}`);
-        await cleanupFiles([filePath]);
-      }
-    });
-  } catch (err) {
-    console.error('File not found:', filePath, err.message);
-    res.status(404).json({ error: 'Converted file not found.' });
-  }
-});
-
-app.delete('/api/delete/:filename', async (req, res) => {
-  const filename = req.params.filename;
-  const filePath = path.resolve(convertedDir, filename);
-  try {
-    await cleanupFiles([filePath]);
-    res.status(200).json({ message: `File ${filename} deleted successfully.` });
-  } catch (err) {
-    console.error(`Error deleting file ${filePath}:`, err.message);
-    res.status(500).json({ error: `Failed to delete file ${filename}.` });
-  }
-});
-
-async function cleanupFiles(filePaths) {
-  const maxRetries = 3;
-  const retryDelay = 1000;
-  for (const filePath of filePaths) {
-    let attempts = 0;
-    while (attempts < maxRetries) {
-      try {
-        await fsPromises.access(filePath);
-        await fsPromises.unlink(filePath);
-        console.log(`Deleted file: ${filePath}`);
-        break;
+          })(),
+          conversionTimeout
+        );
       } catch (err) {
-        if (err.code === 'ENOENT') {
-          console.log(`File already deleted or does not exist: ${filePath}`);
-          break;
-        } else if (err.code === 'EPERM') {
-          attempts++;
-          console.warn(`EPERM error on attempt ${attempts} for ${filePath}. Retrying in ${retryDelay}ms...`);
-          await new Promise(resolve => setTimeout(resolve, retryDelay));
-          if (attempts === maxRetries) {
-            console.error(`Failed to delete file ${filePath} after ${maxRetries} attempts: ${err.message}`);
-          }
-        } else {
-          console.error(`Error deleting file ${filePath}:`, err.message);
-          break;
+        await cleanupFiles([outputPath]);
+        throw err;
+      }
+
+      createdOutputs.push(outputPath);
+      outputFiles.push({
+        name: displayOutputName,
+        path: `/converted/${internalFilename}`,
+        originalName: path.basename(file.originalname),
+      });
+    }
+
+    res.json({ files: outputFiles });
+  } catch (error) {
+    if (createdOutputs.length > 0) {
+      await cleanupFiles(createdOutputs);
+    }
+    next(error);
+  } finally {
+    await cleanupFiles(uploadedPaths);
+  }
+});
+
+app.get('/converted/:filename', async (req, res, next) => {
+  try {
+    const filePath = resolveSafeConvertedPath(req.params.filename);
+    try {
+      await fsPromises.access(filePath);
+    } catch {
+      throw new HttpError(404, 'Converted file not found.');
+    }
+
+    res.download(filePath, path.basename(filePath), (err) => {
+      if (err) {
+        console.error('Error sending converted file:', err.message);
+        if (!res.headersSent) {
+          res.status(500).json({ error: 'Failed to send converted file.' });
         }
       }
-    }
+    });
+  } catch (err) {
+    next(err);
   }
-}
+});
+
+app.delete('/api/delete/:filename', async (req, res, next) => {
+  try {
+    const filePath = resolveSafeConvertedPath(req.params.filename);
+    try {
+      await fsPromises.access(filePath);
+    } catch {
+      throw new HttpError(404, 'Converted file not found.');
+    }
+    await cleanupFiles([filePath]);
+    res.status(200).json({ message: 'Converted file deleted successfully.' });
+  } catch (err) {
+    next(err);
+  }
+});
 
 setInterval(async () => {
   try {
-    const files = await fsPromises.readdir(convertedDir);
     const now = Date.now();
-    for (const file of files) {
-      const filePath = path.join(convertedDir, file);
-      const stats = await fsPromises.stat(filePath);
-      if (now - stats.mtimeMs > 24 * 60 * 60 * 1000) {
-        await cleanupFiles([filePath]);
+    for (const dir of [convertedDir, uploadsDir]) {
+      const files = await fsPromises.readdir(dir).catch(() => []);
+      for (const file of files) {
+        const filePath = path.join(dir, file);
+        const stats = await fsPromises.stat(filePath).catch(() => null);
+        if (stats && stats.isFile() && now - stats.mtimeMs > CONVERTED_FILE_TTL_MS) {
+          await cleanupFiles([filePath]);
+        }
       }
     }
   } catch (err) {
-    console.error('Error in periodic cleanup:', err.message);
+    console.error('Periodic cleanup error:', err.message);
   }
-}, 60 * 60 * 1000);
+}, CLEANUP_INTERVAL_MS).unref();
 
-app.use((err, req, res, next) => {
-  console.error('Unhandled error:', err.message, err.stack);
-  res.status(500).json({ error: 'Internal server error.' });
+app.use((err, req, res, _next) => {
+  if (Array.isArray(req.files) && req.files.length > 0) {
+    const orphanPaths = req.files
+      .map((f) => path.resolve(f.path))
+      .filter((p) => isPathInsideDir(p, uploadsDir));
+    cleanupFiles(orphanPaths).catch(() => {});
+  }
+
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({ error: 'File exceeds the 100 MB per-file limit.' });
+    }
+    if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE') {
+      return res.status(400).json({ error: 'Maximum 5 files allowed per request.' });
+    }
+    return res.status(400).json({ error: err.message });
+  }
+
+  if (err instanceof HttpError) {
+    return res.status(err.status).json({ error: err.message });
+  }
+
+  console.error('Unhandled server error:', err.message);
+  return res.status(500).json({ error: 'Internal server error.' });
 });
 
 async function startServer() {
-  try {
-    await ensureDirectories();
-    app.listen(port, () => {
-      console.log(`Server running on http://localhost:${port}`);
-      console.log(`CORS allowed origins: ${uniqueAllowedOrigins.join(', ')}`);
-    });
-  } catch (err) {
-    console.error('Failed to start server:', err.message, err.stack);
-    process.exit(1);
+  await ensureDirectories();
+  const deps = await checkDependencies();
+  if (!deps['poppler-utils']) {
+    console.warn('Note: poppler-utils not installed; PDF-to-image uses pdf2pic fallback.');
   }
+  if (!deps.ghostscript) {
+    console.warn('Note: ghostscript not installed; PDF compression uses pdf-lib fallback.');
+  }
+  app.listen(port, () => {
+    console.log(`Server running on http://localhost:${port}`);
+  });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Failed to start server:', err.message);
+  process.exit(1);
+});
