@@ -80,17 +80,11 @@ export default function Footer() {
         </div>
 
         <div className="mt-12 flex flex-col gap-4 border-t border-line pt-6 text-xs text-ink-muted sm:flex-row sm:items-center sm:justify-between">
-          <p>©2025 JahaSoft. All rights reserved.</p>
+          <p>©2026 Akshat All rights reserved.</p>
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
             <Link to="/privacy" className="inline-flex min-h-[44px] sm:min-h-[40px] items-center hover:text-ink transition-colors">
               Privacy Policy
             </Link>
-            <a
-              href="mailto:info@jahasoft.pk"
-              className="inline-flex min-h-[44px] sm:min-h-[40px] items-center hover:text-ink transition-colors"
-            >
-              info@jahasoft.pk
-            </a>
             <a
               href="mailto:akshatshettigar2001@gmail.com"
               className="inline-flex min-h-[44px] sm:min-h-[40px] items-center hover:text-ink transition-colors"

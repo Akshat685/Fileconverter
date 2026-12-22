@@ -16,7 +16,9 @@ const sharp = require('sharp');
 const { fromPath } = require('pdf2pic');
 const sevenZip = require('node-7z');
 const sevenBin = require('7zip-bin');
-const archiver = require('archiver');
+const { ZipArchive } = require('archiver');
+const rateLimit = require('express-rate-limit');
+const { optimize: optimizeSvg } = require('svgo');
 const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
 const { Document, Packer, Paragraph, TextRun } = require('docx');
 
@@ -51,7 +53,7 @@ class HttpError extends Error {
 const app = express();
 app.disable('x-powered-by');
 
-const port = Number(process.env.PORT) || 5001;
+const port = Number(process.env.PORT) || 5000;
 const conversionTimeout = Math.max(5000, parseInt(process.env.CONVERSION_TIMEOUT, 10) || 120000);
 const CONVERTED_FILE_TTL_MS = 15 * 60 * 1000;
 const CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
@@ -180,6 +182,7 @@ async function checkDependencies() {
     { name: 'poppler-utils', bin: 'pdftoppm', args: ['-v'] },
     { name: 'libvips', bin: 'vips', args: ['--version'] },
     { name: 'ghostscript', bin: 'gs', args: ['--version'] },
+    { name: 'libreoffice', bin: 'soffice', args: ['--version'] },
   ];
   const results = {};
 
@@ -273,8 +276,34 @@ app.get('/health', (req, res) => {
   });
 });
 
+const convertLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Too many conversion requests. Please wait a minute and try again.' },
+});
+
+const fileActionLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 120,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Too many file requests. Please wait a moment and try again.' },
+});
+
+const trackedStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, uploadsDir),
+  filename: (req, _file, cb) => {
+    const storedName = crypto.randomBytes(16).toString('hex');
+    if (!Array.isArray(req._trackedUploads)) req._trackedUploads = [];
+    req._trackedUploads.push(path.resolve(uploadsDir, storedName));
+    cb(null, storedName);
+  },
+});
+
 const upload = multer({
-  dest: uploadsDir,
+  storage: trackedStorage,
   limits: {
     fileSize: 100 * 1024 * 1024,
     files: 5,
@@ -362,7 +391,7 @@ async function createDocxFromText(text, outputPath) {
 async function createOdtFromText(text, outputPath) {
   await new Promise((resolve, reject) => {
     const output = fs.createWriteStream(outputPath);
-    const archive = archiver('zip', { zlib: { level: 9 } });
+    const archive = new ZipArchive({ zlib: { level: 9 } });
 
     output.on('close', resolve);
     output.on('error', reject);
@@ -659,6 +688,28 @@ async function convertDocument(inputPath, outputPath, format, displayName) {
     return;
   }
 
+  // Try LibreOffice headless when installed (e.g., inside backend/Dockerfile)
+  try {
+    const loOutDir = path.join(convertedDir, `lo_${crypto.randomUUID()}`);
+    await fsPromises.mkdir(loOutDir, { recursive: true });
+    try {
+      await execFilePromise('soffice', ['--headless', '--convert-to', format, '--outdir', loOutDir, inputPath], {
+        timeout: 60000,
+      });
+      const loFiles = await fsPromises.readdir(loOutDir);
+      const match = loFiles.find((name) => name.toLowerCase().endsWith(`.${format}`));
+      if (!match) throw new Error('LibreOffice did not produce an output file.');
+      await fsPromises.rename(path.join(loOutDir, match), outputPath);
+      return;
+    } finally {
+      await fsPromises.rm(loOutDir, { recursive: true, force: true }).catch(() => {});
+    }
+  } catch (loErr) {
+    if (loErr && loErr.code !== 'ENOENT') {
+      console.warn(`LibreOffice conversion attempt failed: ${loErr.message}`);
+    }
+  }
+
   throw new HttpError(
     400,
     `Converting .${inputExt} requires LibreOffice on the server. Currently supported document inputs are PDF and TXT.`
@@ -686,7 +737,7 @@ async function convertArchive(inputPath, outputPath, format, displayName) {
     const entryName = path.basename(displayName || 'file');
     return new Promise((resolve, reject) => {
       const output = fs.createWriteStream(outputPath);
-      const archive = archiver('zip', { zlib: { level: 9 } });
+      const archive = new ZipArchive({ zlib: { level: 9 } });
       output.on('close', resolve);
       output.on('error', reject);
       archive.on('error', (err) => reject(new Error(`Archive conversion failed: ${err.message}`)));
@@ -708,12 +759,35 @@ async function convertArchive(inputPath, outputPath, format, displayName) {
 }
 
 function minifySvgContent(svgText) {
+  try {
+    const result = optimizeSvg(svgText, {
+      multipass: true,
+      plugins: ['preset-default', 'removeScriptElement'],
+    });
+    if (result && typeof result.data === 'string' && result.data.trim()) {
+      return result.data;
+    }
+  } catch (err) {
+    console.warn(`SVGO optimization fallback: ${err.message}`);
+  }
   const minified = svgText
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/>\s+</g, '><')
     .replace(/\s{2,}/g, ' ')
     .trim();
   return minified.length < svgText.length ? minified : svgText;
+}
+
+async function verifyNoDisguisedExecutable(inputPath, ext) {
+  const checked = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'tiff', 'avif', 'pdf', 'zip', '7z']);
+  if (!checked.has(ext)) return;
+  const buf = await fsPromises.readFile(inputPath).catch(() => null);
+  if (!buf || buf.byteLength === 0) return;
+  const detected = await fileTypeFromBuffer(buf).catch(() => null);
+  if (!detected) return;
+  if (['exe', 'dll', 'msi', 'elf', 'macho', 'deb', 'rpm'].includes(detected.ext.toLowerCase())) {
+    throw new HttpError(400, `Uploaded file contents do not match .${ext} format.`);
+  }
 }
 
 async function convertCompressor(inputPath, outputPath, format, quality = 80, displayName = 'file') {
@@ -766,9 +840,14 @@ async function cleanupFiles(filePaths) {
   }
 }
 
-app.post('/api/convert', upload.array('files', 5), async (req, res, next) => {
+app.post('/api/convert', convertLimiter, upload.array('files', 5), async (req, res, next) => {
   const files = req.files || [];
-  const uploadedPaths = files.map((f) => path.resolve(f.path)).filter((p) => isPathInsideDir(p, uploadsDir));
+  const uploadedPaths = [
+    ...new Set([
+      ...(Array.isArray(req._trackedUploads) ? req._trackedUploads : []),
+      ...files.map((f) => path.resolve(f.path)),
+    ]),
+  ].filter((p) => isPathInsideDir(p, uploadsDir));
   const createdOutputs = [];
 
   try {
@@ -818,6 +897,7 @@ app.post('/api/convert', upload.array('files', 5), async (req, res, next) => {
       }
 
       const inputPath = path.resolve(file.path);
+      await verifyNoDisguisedExecutable(inputPath, inputExt);
       const safeDisplayBase = sanitizeBaseName(file.originalname);
       const internalFilename = `${safeDisplayBase}_${crypto.randomUUID().slice(0, 8)}.${outputExt}`;
       const outputPath = path.resolve(convertedDir, internalFilename);
@@ -882,7 +962,7 @@ app.post('/api/convert', upload.array('files', 5), async (req, res, next) => {
   }
 });
 
-app.get('/converted/:filename', async (req, res, next) => {
+app.get('/converted/:filename', fileActionLimiter, async (req, res, next) => {
   try {
     const filePath = resolveSafeConvertedPath(req.params.filename);
     try {
@@ -904,7 +984,7 @@ app.get('/converted/:filename', async (req, res, next) => {
   }
 });
 
-app.delete('/api/delete/:filename', async (req, res, next) => {
+app.delete('/api/delete/:filename', fileActionLimiter, async (req, res, next) => {
   try {
     const filePath = resolveSafeConvertedPath(req.params.filename);
     try {
@@ -938,11 +1018,16 @@ setInterval(async () => {
 }, CLEANUP_INTERVAL_MS).unref();
 
 app.use((err, req, res, _next) => {
-  if (Array.isArray(req.files) && req.files.length > 0) {
-    const orphanPaths = req.files
-      .map((f) => path.resolve(f.path))
-      .filter((p) => isPathInsideDir(p, uploadsDir));
-    cleanupFiles(orphanPaths).catch(() => {});
+  const orphanSet = new Set();
+  if (Array.isArray(req._trackedUploads)) {
+    req._trackedUploads.forEach((p) => orphanSet.add(path.resolve(p)));
+  }
+  if (Array.isArray(req.files)) {
+    req.files.forEach((f) => orphanSet.add(path.resolve(f.path)));
+  }
+  if (orphanSet.size > 0) {
+    const safeOrphans = [...orphanSet].filter((p) => isPathInsideDir(p, uploadsDir));
+    cleanupFiles(safeOrphans).catch(() => {});
   }
 
   if (err instanceof multer.MulterError) {

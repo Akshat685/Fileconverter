@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Check, Copy, Mail, MessageSquare } from "lucide-react";
 
-const SUPPORT_EMAIL = "info@jahasoft.pk";
+const SUPPORT_EMAIL = "akshatshettigar2001@gmail.com";
 
 export default function Contacts() {
   const [copied, setCopied] = useState(false);
@@ -26,8 +26,8 @@ export default function Contacts() {
           We'd love to hear from you.
         </h1>
         <p className="mt-4 text-base sm:text-lg leading-relaxed text-ink-muted">
-          At <strong className="font-semibold text-ink">Convertio.info / JahaSoft (Pvt) Ltd</strong>,
-          your voice matters. Whether you have feedback, questions, or concerns, our team is here to assist.
+          At <strong className="font-semibold text-ink">Convertio.info</strong>,
+          your voice matters. Whether you have feedback, questions, or concerns, we are here to assist.
         </p>
       </div>
 
@@ -39,14 +39,14 @@ export default function Contacts() {
             </div>
             <h2 className="font-display text-xl font-semibold text-ink mb-2">How to reach us</h2>
             <p className="text-sm sm:text-[15px] leading-relaxed text-ink-muted">
-              If you need help, have a suggestion, or want to share your thoughts, send an email directly to our dedicated support team.
+              If you need help, have a suggestion, or want to share your thoughts, send an email directly to our support inbox.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-line bg-surface-subtle p-3">
             <a
               href={`mailto:${SUPPORT_EMAIL}`}
-              className="flex-1 min-w-[180px] inline-flex min-h-[44px] items-center px-2 font-mono text-sm font-medium text-ink hover:text-accent-ink transition-colors"
+              className="flex-1 min-w-[180px] inline-flex min-h-[44px] items-center px-2 font-mono text-sm font-medium text-ink hover:text-accent-ink transition-colors break-all"
             >
               {SUPPORT_EMAIL}
             </a>
@@ -96,7 +96,7 @@ export default function Contacts() {
         <div>
           <h2 className="font-display text-lg font-semibold text-ink">Thank you for trusting us</h2>
           <p className="mt-1 text-sm text-ink-muted max-w-xl">
-            We are grateful for your support in <strong className="text-ink">Convertio.info / JahaSoft (Pvt) Ltd</strong> and look forward to serving you.
+            We are grateful for your support in <strong className="text-ink">Convertio.info</strong> and look forward to serving you.
           </p>
         </div>
         <p className="font-mono text-xs text-ink-muted shrink-0">

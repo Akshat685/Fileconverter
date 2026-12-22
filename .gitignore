@@ -32,3 +32,7 @@ dist-ssr
 
 # Reports
 lighthouse-report.json
+
+# Runtime upload/conversion temp directories
+backend/uploads/
+backend/converted/

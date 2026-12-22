@@ -22,11 +22,9 @@ export default function RelatedTools() {
       : slug === "image" || slug === "compressor"
       ? RELATED_TOOL_LIST.filter((t) => /^(PNG|JPG|WEBP|SVG) /i.test(t)).slice(0, 12)
       : slug === "document"
-      ? RELATED_TOOL_LIST.filter((t) => /^PDF /i.test(t)).slice(0, 12)
+      ? RELATED_TOOL_LIST.filter((t) => /^(PDF|TXT) /i.test(t)).slice(0, 12)
       : slug === "archive"
       ? RELATED_TOOL_LIST.filter((t) => /^(ZIP|7Z) /i.test(t))
-      : slug === "ebook"
-      ? RELATED_TOOL_LIST.filter((t) => /^(EPUB|MOBI|AZW3) /i.test(t))
       : RELATED_TOOL_LIST.slice(0, 12);
 
   const related = exactMatches.length > 0 ? exactMatches : categoryFallback;

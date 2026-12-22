@@ -54,7 +54,7 @@ export default function Heading({ slug, showSculpture = false }: HeadingProps) {
               initial={{ opacity: 1, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: MOTION_DURATION.standard, delay: 0.04, ease: MOTION_EASE }}
-              className="mt-4 max-w-2xl text-[15px] sm:text-[17px] leading-relaxed text-ink-muted"
+              className="mt-4 max-w-2xl text-[15px] sm:text-[17px] leading-relaxed text-ink-muted min-h-[4.875em] sm:min-h-0"
             >
               {meta.subtitle}
             </motion.p>

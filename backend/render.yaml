@@ -1,33 +1,16 @@
 services:
   - type: web
     name: file-converter-backend
-    env: node
+    runtime: docker
     plan: free
-    buildCommand: npm ci
-    startCommand: node server.js
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
     envVars:
-      - key: NODE_VERSION
-        value: 22.14.0
       - key: PORT
-        value: 5001
+        value: 5000
       - key: FRONTEND_URL
-        value: http://localhost:5173,https://fileconverter-6uso.vercel.app
+        value: https://fileconverter-6uso.vercel.app
       - key: CONVERSION_TIMEOUT
         value: 120000
       - key: NODE_ENV
         value: production
-    preDeployCommand: |
-      apt-get update && \
-      apt-get install -y ffmpeg libvips-dev poppler-utils graphicsmagick imagemagick calibre libpng-dev libjpeg-dev ghostscript && \
-      npm install -g mozjpeg pngquant-bin svgo gifsicle && \
-      apt-get clean
-    postDeployCommand: |
-      vips --version && \
-      ffmpeg -version && \
-      ebook-convert --version && \
-      mozjpeg --version && \
-      pngquant --version && \
-      svgo --version && \
-      gifsicle --version && \
-      gs --version && \
-      npm ls image-to-pdf fluent-ffmpeg sharp pdf2pic node-7z multi-format-converter compress-images pdf-lib

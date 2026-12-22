@@ -4,7 +4,7 @@
 - **Type:** Precision Utility Web App / Multi-Format File Transformation Studio
 - **Primary Audience:** Everyday users, designers, developers, students, and knowledge workers who need fast, trustworthy conversions (Images, PDFs, Documents, Audio, Video, Archives) without ad clutter or confusing controls.
 - **Core Job-to-be-Done:** Drop or pick up to 5 files (100 MB each), choose target formats or compression quality, convert cleanly via the live backend pipeline, and download outputs with zero friction.
-- **Brand Identity:** Preserve the repository's dominant existing identity **Convertio.info** (operated with existing attribution **JahaSoft**; fix the stray `Convertig.com` typo in `ConverterPage.tsx`). Keep all existing business emails (`info@jahasoft.pk`, `convertio.info.help@gmail.com`, `akshatshettigar2001@gmail.com`) and legal/privacy meaning intact.
+- **Brand Identity:** Preserve the repository's dominant existing identity **Convertio.info** (fix the stray `Convertig.com` typo in `ConverterPage.tsx`). Keep remaining business emails (`convertio.info.help@gmail.com`, `akshatshettigar2001@gmail.com`) and legal/privacy meaning intact.
 
 ## Inspiration Principles (No Copied Branding/Layouts)
 - **Dieter Rams / Braun & Teenage Engineering:** Tactile clarity, physical honesty of controls, disciplined hairline grids, warm off-white surfaces, restrained single signal color (Vermilion).

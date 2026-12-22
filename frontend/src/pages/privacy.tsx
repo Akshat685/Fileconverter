@@ -67,7 +67,7 @@ export default function PrivacyPolicy() {
                 ))}
               </ul>
               <p className="mt-4 border-t border-line px-2 pt-3 font-mono text-[11px] text-ink-muted">
-                Last updated: July 23, 2025
+                Last updated: December 22, 2026
               </p>
             </nav>
           </aside>

@@ -45,6 +45,7 @@ export interface ConvertedFile {
   originalId: string;
   name: string;
   url: string;
+  blob?: Blob;
   size?: number;
   loading: boolean;
   converting: boolean;

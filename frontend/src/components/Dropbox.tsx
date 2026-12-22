@@ -14,10 +14,12 @@ import {
   FileVideo,
   FolderOpen,
   Loader2,
+  Package,
   Trash2,
   UploadCloud,
   X,
 } from "lucide-react";
+import { zipSync } from "fflate";
 import {
   ACCEPTED_EXTENSIONS,
   COMPRESSIBLE_FORMATS,
@@ -124,10 +126,13 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const queueContainerRef = useRef<HTMLDivElement>(null);
   const convertedUrlsRef = useRef<Set<string>>(new Set());
+  const xhrRef = useRef<XMLHttpRequest | null>(null);
 
   const [selectedFiles, setSelectedFiles] = useState<FileItem[]>([]);
   const [convertedFiles, setConvertedFiles] = useState<ConvertedFile[]>([]);
   const [isConverting, setIsConverting] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [isZipping, setIsZipping] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [cloudLoading, setCloudLoading] = useState<"dropbox" | "google" | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -135,10 +140,11 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [statusAnnouncement, setStatusAnnouncement] = useState("");
 
-  // Revoke any object URLs on unmount to avoid memory leaks
+  // Revoke any object URLs and abort pending upload on unmount to avoid leaks
   useEffect(() => {
     const urls = convertedUrlsRef.current;
     return () => {
+      xhrRef.current?.abort();
       urls.forEach((url) => URL.revokeObjectURL(url));
       urls.clear();
     };
@@ -576,34 +582,49 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
       }))
     );
     setIsConverting(true);
+    setUploadProgress(0);
     setErrorMessage(null);
     setStatusAnnouncement(`Converting ${formats.length} file${formats.length > 1 ? "s" : ""}...`);
 
     try {
-      const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => {
-        controller.abort(new Error("timeout"));
-      }, CONVERSION_TIMEOUT_MS);
+      const responseText = await new Promise<string>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhrRef.current = xhr;
+        xhr.open("POST", `${API_URL}/api/convert`);
+        xhr.timeout = CONVERSION_TIMEOUT_MS;
 
-      const res = await fetch(`${API_URL}/api/convert`, {
-        method: "POST",
-        body: formData,
-        signal: controller.signal,
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable) {
+            const pct = Math.min(100, Math.round((event.loaded / event.total) * 100));
+            setUploadProgress(pct);
+          }
+        };
+
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(xhr.responseText);
+          } else {
+            let serverMsg = `Conversion failed with status ${xhr.status}.`;
+            try {
+              const errorData = JSON.parse(xhr.responseText) as { error?: string };
+              if (errorData.error) serverMsg = errorData.error;
+            } catch {
+              // Keep status message
+            }
+            reject(new Error(serverMsg));
+          }
+        };
+
+        xhr.onerror = () => reject(new Error("Failed to fetch"));
+        xhr.ontimeout = () => reject(new Error("timeout"));
+        xhr.onabort = () => reject(new Error("cancelled"));
+        xhr.send(formData);
       });
-      window.clearTimeout(timeoutId);
 
-      if (!res.ok) {
-        let serverMsg = `Conversion failed with status ${res.status}.`;
-        try {
-          const errorData = (await res.json()) as { error?: string };
-          if (errorData.error) serverMsg = errorData.error;
-        } catch {
-          // Keep status message
-        }
-        throw new Error(serverMsg);
-      }
+      xhrRef.current = null;
+      setUploadProgress(100);
 
-      const data = (await res.json()) as { files: Array<{ name: string; path: string }> };
+      const data = JSON.parse(responseText) as { files: Array<{ name: string; path: string }> };
 
       const results = await Promise.all(
         data.files.map(async (file, index): Promise<ConvertedFile | null> => {
@@ -617,6 +638,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
               originalId: formats[index].id,
               name: file.name,
               url,
+              blob,
               size: blob.size,
               loading: false,
               converting: false,
@@ -641,17 +663,70 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Unknown error during conversion.";
-      setErrorMessage(
-        msg.toLowerCase().includes("timeout")
-          ? "Conversion timed out after 300 seconds. Try smaller files or retry shortly."
-          : msg.includes("Failed to fetch")
-          ? "Could not reach the conversion server. Check your connection and try again."
-          : `Conversion failed: ${msg}`
-      );
+      if (msg === "cancelled") {
+        setErrorMessage(null);
+        setStatusAnnouncement("Conversion cancelled.");
+      } else {
+        setErrorMessage(
+          msg.toLowerCase().includes("timeout")
+            ? "Conversion timed out after 300 seconds. Try smaller files or retry shortly."
+            : msg.includes("Failed to fetch")
+            ? "Could not reach the conversion server. Check your connection and try again."
+            : `Conversion failed: ${msg}`
+        );
+        setStatusAnnouncement("Conversion encountered an error.");
+      }
       setConvertedFiles((prev) => prev.map((file) => ({ ...file, converting: false })));
-      setStatusAnnouncement("Conversion encountered an error.");
     } finally {
+      xhrRef.current = null;
+      setUploadProgress(null);
       setIsConverting(false);
+    }
+  };
+
+  const handleCancelConvert = () => {
+    if (xhrRef.current) {
+      xhrRef.current.abort();
+    }
+  };
+
+  const handleDownloadAllZip = async () => {
+    if (completedFiles.length === 0 || isZipping) return;
+    setIsZipping(true);
+    try {
+      const entries: Record<string, Uint8Array> = {};
+      const usedNames = new Map<string, number>();
+
+      for (const file of completedFiles) {
+        const blob = file.blob ?? (await (await fetch(file.url)).blob());
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let name = file.name;
+        const count = usedNames.get(name) || 0;
+        if (count > 0) {
+          const dot = name.lastIndexOf(".");
+          name = dot > 0 ? `${name.slice(0, dot)}_${count}${name.slice(dot)}` : `${name}_${count}`;
+        }
+        usedNames.set(file.name, count + 1);
+        entries[name] = bytes;
+      }
+
+      const zipped = zipSync(entries, { level: 6 });
+      const zipBuffer = new Uint8Array(zipped.byteLength);
+      zipBuffer.set(zipped);
+      const zipBlob = new Blob([zipBuffer], { type: "application/zip" });
+      const zipUrl = URL.createObjectURL(zipBlob);
+      const anchor = document.createElement("a");
+      anchor.href = zipUrl;
+      anchor.download = "convertio-batch.zip";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(zipUrl), 2000);
+      setStatusAnnouncement(`Downloaded ${completedFiles.length} files as convertio-batch.zip.`);
+    } catch {
+      setErrorMessage("Could not bundle converted files into a ZIP. Try individual downloads.");
+    } finally {
+      setIsZipping(false);
     }
   };
 
@@ -735,7 +810,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
           </div>
 
           <h2 className="font-display text-lg sm:text-xl font-semibold text-ink">
-            {isDragOver ? "Release to add files to queue" : "Drop files here, or choose a source"}
+            {isDragOver ? "Release to add files to queue" : "Drop files or choose a source"}
           </h2>
           <p className="mt-1.5 text-sm text-ink-muted">
             Supports images, PDFs, Office docs, audio, video, and archives.
@@ -1089,6 +1164,40 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
           </AnimatePresence>
         </div>
 
+        {/* Upload Progress Bar (when converting) */}
+        <AnimatePresence>
+          {isConverting && uploadProgress !== null && (
+            <motion.div
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              className="mt-5 rounded-xl border border-line bg-surface-subtle p-3.5"
+              aria-live="polite"
+            >
+              <div className="mb-2 flex items-center justify-between gap-2 text-xs font-mono text-ink-secondary">
+                <span>
+                  {uploadProgress < 100
+                    ? `Uploading batch… ${uploadProgress}%`
+                    : "Processing on server…"}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCancelConvert}
+                  className="inline-flex min-h-[32px] items-center rounded-md border border-line bg-surface px-2.5 text-[11px] font-sans font-semibold text-err hover:border-err/40 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-line">
+                <div
+                  className="h-full rounded-full bg-accent transition-[width] duration-150"
+                  style={{ width: `${Math.max(uploadProgress, 6)}%` }}
+                />
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* Action Bar */}
         <div className="mt-6 flex flex-col gap-3 border-t border-line pt-5 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-xs text-ink-muted">
@@ -1099,11 +1208,16 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
             {completedFiles.length > 1 && (
               <button
                 type="button"
-                onClick={() => completedFiles.forEach((file) => handleDownload(file))}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-ok/35 bg-ok-soft px-4 py-2.5 text-sm font-semibold text-ok transition-colors hover:bg-ok hover:text-white cursor-pointer"
+                disabled={isZipping}
+                onClick={handleDownloadAllZip}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-ok/35 bg-ok-soft px-4 py-2.5 text-sm font-semibold text-ok transition-colors hover:bg-ok hover:text-white disabled:opacity-60 cursor-pointer"
               >
-                <Download className="h-4 w-4" aria-hidden="true" />
-                Download all ({completedFiles.length})
+                {isZipping ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Package className="h-4 w-4" aria-hidden="true" />
+                )}
+                {isZipping ? "Packing ZIP…" : `Download all (${completedFiles.length}) as .zip`}
               </button>
             )}
 

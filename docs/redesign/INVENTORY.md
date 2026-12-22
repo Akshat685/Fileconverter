@@ -10,7 +10,7 @@ Every route, layout element, component, dependency, and UI state tracked from Ph
 | `/converter/:slug` | `src/pages/ConverterPage.tsx` | Category or pair converter (e.g., `/converter/image`, `/converter/mp3-to-wav`, `/converter/compressor`) with contextual dropzone, steps, and related tools | Done |
 | `/aboutpage` | `src/pages/AboutPage.tsx` | Brand mission, overview, format breadth, privacy principles | Done |
 | `/blogpage` | `src/pages/BlogPage.tsx` | Guides & format reference articles (preserve all 9 existing articles, add category filtering + readable article modal/drawer!) | Done |
-| `/contactpage` | `src/pages/ContactPage.tsx` | Support contact (`info@jahasoft.pk`), feedback info, copy-email action | Done |
+| `/contactpage` | `src/pages/ContactPage.tsx` | Support contact & feedback info | Done |
 | `/privacy` | `src/pages/privacy.tsx` | Privacy policy (Google user data, cookies, retention, `convertio.info.help@gmail.com`) | Done |
 | `*` (404 fallback) | `src/pages/NotFoundPage.tsx` | Proper 404 recovery page with quick links back to converter & categories | Done |
 
@@ -28,7 +28,7 @@ Every route, layout element, component, dependency, and UI state tracked from Ph
 | **RelatedTools** | `src/components/RelatedTools.tsx` | Only shown when `fromFileConverter` router state is set (hidden on direct URL visits and refreshes!); giant wall of identical `bg-red-600` buttons; unstyled empty state | Pending |
 | **About** | `src/components/About.tsx` | Wall of plain text, inconsistent styling, no visual rhythm or structured pillars | Pending |
 | **Blogs** | `src/components/Blogs.tsx` | All 9 cards reuse the exact same `convert.png` (331 KB PNG saying "JPG to PDF in Laptop" — irrelevant to Audio/Video/Archive/eBook!); every card `<a href="">` links to empty string (reloads page!); exports `blogs` constant alongside component (ESLint Fast Refresh error!) | Pending |
-| **Contacts** | `src/components/Contacts.tsx` | Bare prose, no copy-to-clipboard button for `info@jahasoft.pk`, inconsistent blue link against red brand | Pending |
+| **Contacts** | `src/components/Contacts.tsx` | Bare prose, inconsistent blue link against red brand | Done |
 | **Privacy** | `src/pages/privacy.tsx` | Plain text dump, no table of contents/section nav, harsh red heading, missing consistent brand wordmark | Pending |
 | **Footer** | `src/components/Footer.tsx` | Tool links all point to `href="#"` (broken!); `Terms of Use` points to `#` (broken!); mismatched email link text (`akshat.codagehabitation.com` linking to `mailto:akshatshettigar2001@gmail.com`); uses full-page `<a href>` instead of `<Link>` | Pending |
 

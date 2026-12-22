@@ -98,8 +98,8 @@ export const CONVERTER_CATEGORIES: ConverterCategoryMeta[] = [
     slug: "image",
     label: "Image Converter",
     shortLabel: "Images",
-    description: "Transform PNG, JPG, WEBP, GIF, TIFF, SVG, and PDFs cleanly without bloat.",
-    extensions: ["PNG", "JPG", "WEBP", "GIF", "TIFF", "SVG", "BMP", "ICO", "TGA", "WBMP"],
+    description: "Transform PNG, JPG, WEBP, GIF, TIFF, and SVG images or export them to PDF.",
+    extensions: ["PNG", "JPG", "WEBP", "GIF", "TIFF", "AVIF", "PDF"],
     popularPairs: [
       { from: "PNG", to: "JPG", slug: "png-to-jpg" },
       { from: "JPG", to: "PNG", slug: "jpg-to-png" },
@@ -114,14 +114,14 @@ export const CONVERTER_CATEGORIES: ConverterCategoryMeta[] = [
     slug: "document",
     label: "Document Converter",
     shortLabel: "Documents",
-    description: "Switch between PDF, DOCX, TXT, RTF, and ODT for editing or sharing.",
-    extensions: ["PDF", "DOCX", "DOC", "TXT", "RTF", "ODT", "HTML", "PPT", "PPTX", "XLSX"],
+    description: "Convert PDF and TXT files into DOCX, PDF, TXT, RTF, ODT, or raster images.",
+    extensions: ["PDF", "TXT", "DOCX", "RTF", "ODT"],
     popularPairs: [
       { from: "PDF", to: "DOCX", slug: "pdf-to-docx" },
       { from: "PDF", to: "TXT", slug: "pdf-to-txt" },
       { from: "PDF", to: "RTF", slug: "pdf-to-rtf" },
       { from: "PDF", to: "ODT", slug: "pdf-to-odt" },
-      { from: "DOCX", to: "PDF", slug: "docx-to-pdf" },
+      { from: "TXT", to: "PDF", slug: "txt-to-pdf" },
       { from: "PDF", to: "PNG", slug: "pdf-to-png" },
     ],
     available: true,
@@ -189,11 +189,7 @@ export const CONVERTER_CATEGORIES: ConverterCategoryMeta[] = [
     shortLabel: "Ebooks",
     description: "Reference formats for EPUB, MOBI, AZW3, FB2, and digital reading workflows.",
     extensions: ["EPUB", "MOBI", "AZW3", "FB2", "LIT", "LRF", "PDB", "TCR"],
-    popularPairs: [
-      { from: "EPUB", to: "PDF", slug: "epub-to-pdf" },
-      { from: "MOBI", to: "PDF", slug: "mobi-to-pdf" },
-      { from: "AZW3", to: "PDF", slug: "azw3-to-pdf" },
-    ],
+    popularPairs: [],
     available: false,
     note: "Hosted ebook conversion requires desktop Calibre and is currently disabled on the server.",
   },
@@ -258,38 +254,33 @@ export const SEARCHABLE_FORMATS: Array<{ ext: string; section: string; label: st
 
 export const RELATED_TOOL_LIST: string[] = [
   // MP3
-  "MP3 to AAC Converter", "MP3 to AIFF Converter", "MP3 to FLAC Converter", "MP3 to M4V Converter",
-  "MP3 to MMF Converter", "MP3 to OGG Converter", "MP3 to OPUS Converter", "MP3 to WAV Converter",
-  "MP3 to WMA Converter", "MP3 to 3G2 Converter",
+  "MP3 to WAV Converter", "MP3 to FLAC Converter", "MP3 to OGG Converter", "MP3 to OPUS Converter",
+  "MP3 to AAC Converter", "MP3 to AIFF Converter", "MP3 to WMA Converter",
   // WAV
-  "WAV to AAC Converter", "WAV to AIFF Converter", "WAV to FLAC Converter", "WAV to MP3 Converter",
-  "WAV to OGG Converter", "WAV to OPUS Converter", "WAV to WMA Converter",
+  "WAV to MP3 Converter", "WAV to FLAC Converter", "WAV to OGG Converter", "WAV to OPUS Converter",
+  "WAV to AAC Converter", "WAV to AIFF Converter",
   // AAC
-  "AAC to FLAC Converter", "AAC to MP3 Converter", "AAC to OGG Converter", "AAC to OPUS Converter",
-  "AAC to WAV Converter", "AAC to AIFF Converter",
+  "AAC to MP3 Converter", "AAC to WAV Converter", "AAC to FLAC Converter", "AAC to OGG Converter",
+  "AAC to OPUS Converter", "AAC to AIFF Converter",
   // FLAC
-  "FLAC to AAC Converter", "FLAC to MP3 Converter", "FLAC to OGG Converter", "FLAC to OPUS Converter",
-  "FLAC to WAV Converter",
+  "FLAC to MP3 Converter", "FLAC to WAV Converter", "FLAC to OGG Converter", "FLAC to OPUS Converter",
+  "FLAC to AAC Converter",
   // Video
-  "MP4 to AVI Converter", "MP4 to FLV Converter", "AVI to MP4 Converter", "AVI to WMV Converter",
-  "AVI to MOV Converter", "AVI to MKV Converter", "AVI to FLV Converter", "AVI to WEBM Converter",
-  "MOV to MP4 Converter", "MOV to AVI Converter", "MOV to MKV Converter", "MOV to FLV Converter",
-  "WEBM to MP4 Converter", "WEBM to AVI Converter", "WEBM to MOV Converter", "WEBM to FLV Converter",
+  "MP4 to AVI Converter", "MP4 to FLV Converter", "MP4 to MOV Converter", "MP4 to WEBM Converter",
+  "AVI to MP4 Converter", "AVI to FLV Converter", "AVI to MOV Converter", "AVI to MKV Converter",
+  "MOV to MP4 Converter", "MOV to AVI Converter", "MOV to FLV Converter", "MOV to MKV Converter",
+  "WEBM to MP4 Converter", "WEBM to AVI Converter", "WEBM to FLV Converter", "WEBM to MOV Converter",
   // Archive
-  "ZIP to 7Z Converter", "7Z to ZIP Converter", "ZIP to TAR.GZ Converter", "TAR.GZ to ZIP Converter",
-  // Ebook
-  "EPUB to PDF Converter", "MOBI to PDF Converter", "AZW3 to PDF Converter",
-  // PDF
-  "PDF to DOCX Converter", "PDF to DOC Converter", "PDF to HTML Converter", "PDF to ODT Converter",
-  "PDF to RTF Converter", "PDF to TXT Converter", "PDF to XLSX Converter", "PDF to PPTX Converter",
-  "PDF to PNG Converter", "PDF to JPG Converter", "PDF to GIF Converter",
+  "ZIP to 7Z Converter", "7Z to ZIP Converter",
+  // PDF & TXT
+  "PDF to DOCX Converter", "PDF to ODT Converter", "PDF to RTF Converter", "PDF to TXT Converter",
+  "PDF to PNG Converter", "PDF to JPG Converter", "PDF to GIF Converter", "TXT to PDF Converter",
   // Image
-  "PNG to JPG Converter", "PNG to WEBP Converter", "PNG to GIF Converter", "PNG to TIFF Converter",
-  "PNG to PDF Converter", "PNG to SVG Converter", "PNG to ICO Converter",
-  "JPG to PNG Converter", "JPG to WEBP Converter", "JPG to GIF Converter", "JPG to TIFF Converter",
-  "JPG to PDF Converter", "JPG to BMP Converter", "JPG to ICO Converter",
-  "WEBP to JPG Converter", "WEBP to PNG Converter", "WEBP to GIF Converter", "WEBP to TIFF Converter",
+  "PNG to JPG Converter", "PNG to WEBP Converter", "PNG to GIF Converter", "PNG to TIFF Converter", "PNG to PDF Converter",
+  "JPG to PNG Converter", "JPG to WEBP Converter", "JPG to GIF Converter", "JPG to TIFF Converter", "JPG to PDF Converter",
+  "WEBP to JPG Converter", "WEBP to PNG Converter", "WEBP to GIF Converter", "WEBP to TIFF Converter", "WEBP to PDF Converter",
   "SVG to JPG Converter", "SVG to PNG Converter", "SVG to WEBP Converter", "SVG to PDF Converter",
+  "GIF to JPG Converter", "GIF to PNG Converter", "GIF to WEBP Converter", "GIF to PDF Converter",
 ];
 
 const UPPER_TOKENS = new Set([
