@@ -1,0 +1,560 @@
+{
+  "mode": "baseline",
+  "baseUrl": "http://127.0.0.1:4173",
+  "timestamp": "2026-12-22T15:57:12.837Z",
+  "routes": {
+    "home": {
+      "375": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 375,
+          "clientWidth": 375,
+          "dclMs": 91,
+          "fcpMs": 880,
+          "lcpMs": null,
+          "brokenImgs": [
+            "https://convertio.info/assets/img/logo.png"
+          ],
+          "imgsMissingAlt": 0,
+          "h1Count": 3,
+          "h1Text": [
+            "File Converter",
+            "Make sure you have uploaded valid files otherwise conversion will not be correct",
+            "File Converters"
+          ],
+          "smallTargetsUnder44px": 13,
+          "title": "Converter"
+        },
+        "consoleErrors": [],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "768": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "dclMs": 1677,
+          "fcpMs": 1804,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 3,
+          "h1Text": [
+            "File Converter",
+            "Make sure you have uploaded valid files otherwise conversion will not be correct",
+            "File Converters"
+          ],
+          "smallTargetsUnder44px": 17,
+          "title": "Converter"
+        },
+        "consoleErrors": [
+          "Failed to load resource: the server responded with a status of 403 ()",
+          "Failed to init gapi client: {error: Object}"
+        ],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "1440": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 1440,
+          "clientWidth": 1440,
+          "dclMs": 59,
+          "fcpMs": 196,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 3,
+          "h1Text": [
+            "File Converter",
+            "Make sure you have uploaded valid files otherwise conversion will not be correct",
+            "File Converters"
+          ],
+          "smallTargetsUnder44px": 17,
+          "title": "Converter"
+        },
+        "consoleErrors": [
+          "Failed to load resource: the server responded with a status of 403 ()",
+          "Failed to init gapi client: {error: Object}"
+        ],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      }
+    },
+    "converter-image": {
+      "375": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 375,
+          "clientWidth": 375,
+          "dclMs": 67,
+          "fcpMs": 192,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 2,
+          "h1Text": [
+            "Image Converter",
+            "Make sure you have uploaded valid files otherwise conversion will not be correct"
+          ],
+          "smallTargetsUnder44px": 13,
+          "title": "Converter"
+        },
+        "consoleErrors": [],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "768": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "dclMs": 60,
+          "fcpMs": 216,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 2,
+          "h1Text": [
+            "Image Converter",
+            "Make sure you have uploaded valid files otherwise conversion will not be correct"
+          ],
+          "smallTargetsUnder44px": 17,
+          "title": "Converter"
+        },
+        "consoleErrors": [
+          "Failed to load resource: the server responded with a status of 403 ()",
+          "Failed to init gapi client: {error: Object}"
+        ],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "1440": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 1440,
+          "clientWidth": 1440,
+          "dclMs": 72,
+          "fcpMs": 196,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 2,
+          "h1Text": [
+            "Image Converter",
+            "Make sure you have uploaded valid files otherwise conversion will not be correct"
+          ],
+          "smallTargetsUnder44px": 17,
+          "title": "Converter"
+        },
+        "consoleErrors": [
+          "Failed to load resource: the server responded with a status of 403 ()",
+          "Failed to init gapi client: {error: Object}"
+        ],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      }
+    },
+    "converter-mp3-to-wav": {
+      "375": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 375,
+          "clientWidth": 375,
+          "dclMs": 313,
+          "fcpMs": 420,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 2,
+          "h1Text": [
+            "Mp3 to Wav Converter",
+            "Make sure you have uploaded valid files otherwise conversion will not be correct"
+          ],
+          "smallTargetsUnder44px": 13,
+          "title": "Converter"
+        },
+        "consoleErrors": [
+          "Failed to load resource: the server responded with a status of 403 ()",
+          "Failed to init gapi client: {error: Object}"
+        ],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "768": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "dclMs": 56,
+          "fcpMs": 204,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 2,
+          "h1Text": [
+            "Mp3 to Wav Converter",
+            "Make sure you have uploaded valid files otherwise conversion will not be correct"
+          ],
+          "smallTargetsUnder44px": 17,
+          "title": "Converter"
+        },
+        "consoleErrors": [
+          "Failed to load resource: the server responded with a status of 403 ()",
+          "Failed to init gapi client: {error: Object}"
+        ],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "1440": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 1440,
+          "clientWidth": 1440,
+          "dclMs": 87,
+          "fcpMs": 216,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 2,
+          "h1Text": [
+            "Mp3 to Wav Converter",
+            "Make sure you have uploaded valid files otherwise conversion will not be correct"
+          ],
+          "smallTargetsUnder44px": 17,
+          "title": "Converter"
+        },
+        "consoleErrors": [
+          "Failed to load resource: the server responded with a status of 403 ()",
+          "Failed to init gapi client: {error: Object}"
+        ],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      }
+    },
+    "about": {
+      "375": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 375,
+          "clientWidth": 375,
+          "dclMs": 68,
+          "fcpMs": 136,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 1,
+          "h1Text": [
+            "About"
+          ],
+          "smallTargetsUnder44px": 12,
+          "title": "Converter"
+        },
+        "consoleErrors": [],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "768": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "dclMs": 65,
+          "fcpMs": 148,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 1,
+          "h1Text": [
+            "About"
+          ],
+          "smallTargetsUnder44px": 16,
+          "title": "Converter"
+        },
+        "consoleErrors": [],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "1440": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 1440,
+          "clientWidth": 1440,
+          "dclMs": 58,
+          "fcpMs": 152,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 1,
+          "h1Text": [
+            "About"
+          ],
+          "smallTargetsUnder44px": 16,
+          "title": "Converter"
+        },
+        "consoleErrors": [],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      }
+    },
+    "blog": {
+      "375": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 375,
+          "clientWidth": 375,
+          "dclMs": 55,
+          "fcpMs": 168,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 1,
+          "h1Text": [
+            "Blogs"
+          ],
+          "smallTargetsUnder44px": 21,
+          "title": "Converter"
+        },
+        "consoleErrors": [],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "768": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "dclMs": 66,
+          "fcpMs": 184,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 1,
+          "h1Text": [
+            "Blogs"
+          ],
+          "smallTargetsUnder44px": 25,
+          "title": "Converter"
+        },
+        "consoleErrors": [],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "1440": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 1440,
+          "clientWidth": 1440,
+          "dclMs": 60,
+          "fcpMs": 148,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 1,
+          "h1Text": [
+            "Blogs"
+          ],
+          "smallTargetsUnder44px": 25,
+          "title": "Converter"
+        },
+        "consoleErrors": [],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      }
+    },
+    "contact": {
+      "375": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 375,
+          "clientWidth": 375,
+          "dclMs": 59,
+          "fcpMs": 152,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 1,
+          "h1Text": [
+            "Contact"
+          ],
+          "smallTargetsUnder44px": 13,
+          "title": "Converter"
+        },
+        "consoleErrors": [],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "768": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "dclMs": 64,
+          "fcpMs": 176,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 1,
+          "h1Text": [
+            "Contact"
+          ],
+          "smallTargetsUnder44px": 17,
+          "title": "Converter"
+        },
+        "consoleErrors": [],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "1440": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 1440,
+          "clientWidth": 1440,
+          "dclMs": 76,
+          "fcpMs": 184,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 1,
+          "h1Text": [
+            "Contact"
+          ],
+          "smallTargetsUnder44px": 17,
+          "title": "Converter"
+        },
+        "consoleErrors": [],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      }
+    },
+    "privacy": {
+      "375": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 375,
+          "clientWidth": 375,
+          "dclMs": 70,
+          "fcpMs": 160,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 1,
+          "h1Text": [
+            "Privacy Policy"
+          ],
+          "smallTargetsUnder44px": 13,
+          "title": "Converter"
+        },
+        "consoleErrors": [],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "768": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "dclMs": 62,
+          "fcpMs": 192,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 1,
+          "h1Text": [
+            "Privacy Policy"
+          ],
+          "smallTargetsUnder44px": 17,
+          "title": "Converter"
+        },
+        "consoleErrors": [],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      "1440": {
+        "metrics": {
+          "horizontalOverflow": false,
+          "scrollWidth": 1440,
+          "clientWidth": 1440,
+          "dclMs": 61,
+          "fcpMs": 200,
+          "lcpMs": null,
+          "brokenImgs": [],
+          "imgsMissingAlt": 0,
+          "h1Count": 1,
+          "h1Text": [
+            "Privacy Policy"
+          ],
+          "smallTargetsUnder44px": 17,
+          "title": "Converter"
+        },
+        "consoleErrors": [],
+        "consoleWarnings": [
+          "Deprecated API for given entry type."
+        ],
+        "pageErrors": [],
+        "failedRequests": []
+      }
+    }
+  }
+}
