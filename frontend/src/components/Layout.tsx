@@ -5,7 +5,7 @@ import Navbar from "./Navbar";
 import Footer from "./Footer";
 import { MOTION_DURATION, MOTION_EASE } from "../lib/motion";
 
-const SITE_ORIGIN = "https://fileconverter-6uso.vercel.app";
+const SITE_ORIGIN = "https://fileconverter-sand.vercel.app";
 const DEFAULT_TITLE = "Convertio.info — Precision Online File Converter";
 const DEFAULT_DESCRIPTION =
   "Convert images, PDFs, documents, audio, video, and archives online. Fast, private, and free — up to 5 files (100 MB each) per batch.";

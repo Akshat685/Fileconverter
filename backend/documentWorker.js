@@ -30,8 +30,8 @@ function startWorker(task, payload, signal) {
     const onAbort = () => worker.terminate();
     signal?.addEventListener('abort', onAbort, { once: true });
 
-    worker.once('message', ({ error, result }) => {
-      if (error) reject(new Error(error));
+    worker.once('message', ({ error, status, result }) => {
+      if (error) reject(status ? new HttpError(status, error) : new Error(error));
       else resolve(result);
     });
     worker.once('error', (err) => {
@@ -155,7 +155,7 @@ const tasks = {
 if (!isMainThread) {
   tasks[workerData.task](workerData.payload).then(
     (result) => parentPort.postMessage({ result }),
-    (err) => parentPort.postMessage({ error: err.message || 'Document processing failed.' })
+    (err) => parentPort.postMessage({ error: err.message || 'Document processing failed.', status: err.status })
   );
 }
 

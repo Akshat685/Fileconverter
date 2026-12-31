@@ -7,6 +7,7 @@ const path = require('node:path');
 const ffmpegPath = require('ffmpeg-static');
 const sharp = require('sharp');
 const { zipSync, strToU8 } = require('fflate');
+const { PDFDocument } = require('pdf-lib');
 const { runSuite } = require('./test_helpers');
 
 function solid(width, height, background) {
@@ -144,6 +145,32 @@ runSuite('OUTPUT CONTENT', { port: 5057, env: { TRUST_PROXY_HOPS: '1' } }, async
     const tall = createMedia('tall.avi', [...testVideo('1440x2560'), '-c:v', 'mpeg4']);
     const info = describeMedia('tall.mp4', await convertToBuffer('tall.avi', tall, 'video', 'mp4'));
     assert.match(info, /1080x1920/);
+  });
+
+  await check('Hindi text survives TXT -> PDF -> TXT, across wrapped lines and pages', async () => {
+    const lines = [
+      'नमस्ते दुनिया! यह एक हिंदी परीक्षण है।',
+      'क्षत्रिय, ज्ञान, विद्यार्थी, प्रार्थना, राष्ट्रीय शिक्षा नीति – “कौशल” के लिए ₹५००',
+      'Mixed हिन्दी and English, café, €10, Привет',
+    ];
+    const source = Array.from({ length: 60 }, () => [...lines, lines[0].repeat(4)]).flat().join('\n');
+    const pdf = await convertToBuffer('hindi.txt', `\uFEFF${source}`, 'document', 'pdf');
+    assert.ok((await PDFDocument.load(pdf)).getPageCount() > 1);
+    const file = path.join(mediaDir, 'hindi.pdf');
+    fs.writeFileSync(file, pdf);
+    const { stdout, error } = spawnSync('pdftotext', ['-enc', 'UTF-8', file, '-'], { encoding: 'utf8' });
+    if (error) {
+      console.log('SKIP  Hindi text comparison needs pdftotext');
+      return;
+    }
+    const words = (value) => value.normalize('NFC').split(/\s+/).filter(Boolean).join(' ');
+    assert.equal(words(stdout), words(source));
+  });
+
+  await check('Text the PDF font cannot draw is refused instead of left blank', async () => {
+    const response = await convert('chinese.txt', '你好，世界。这是一个测试。', 'document', 'pdf');
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /does not support the language/);
   });
 
   await check('FB2 -> TXT leaves out embedded cover data', async () => {

@@ -2,7 +2,7 @@
 
 Audit date: 2026-12-31. Commit: `fa094d6` on `main`. No project code was changed.
 
-## Update: fixes so far (2026-12-31, not yet committed)
+## Update: fixes so far (2026-12-31)
 
 All four P0 problems are fixed in `backend/`. The rest of this report describes commit `fa094d6`, before the fixes, so its scores, line numbers and problem lists are unchanged.
 
@@ -30,11 +30,13 @@ Later the same day, these were fixed too:
 | P1-2 Google Drive text | **Partly fixed.** The privacy page now says what access is requested. The code still asks for read access to the whole Drive |
 | P1-11 False claims | "Millions of users", "hundreds of formats" and "300+" are gone. The site says "over 40 input formats" (47 in the code) |
 | P1-12 Dead-end links | All related links now lead to a conversion that is offered, checked by a browser test. Added MP3, AAC, AIFF, WMA, MP4, MOV, WEBM and MKV |
+| P1-3 Hindi text blank in PDF | Hindi, Greek, Cyrillic, curly quotes and currency signs are drawn with Noto Sans, and can be copied and searched. Languages the font lacks, such as Chinese, get a clear error |
+| P1-15 PDF to image on Render | Not a problem: PDF to PNG worked on the live server on 2026-12-31 |
 | P2-1 Formats that always fail | AAC, WMA, MKV, WMV and MPG use the right FFmpeg names. WMV, MPG, 3GP and 3G2 outputs were not retested and are not offered |
 | P2-8 File names in logs | Converted file names are no longer logged |
 | P3-4, P3-7 Outdated text | Corrected. The site also now says that PDF to image exports the first page, that documents keep text only, and that archives are packed inside, not unpacked |
 
-`npm test` now runs 43 tests: 18 existing, 9 hostile files, 11 output content and 5 job limits. There are 6 browser tests.
+`npm test` now runs 45 tests: 18 existing, 9 hostile files, 13 output content and 5 job limits. There are 6 browser tests.
 
 ## Verdict
 

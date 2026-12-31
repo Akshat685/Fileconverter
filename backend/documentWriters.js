@@ -1,8 +1,14 @@
 const fs = require('fs');
+const path = require('path');
+const { pipeline } = require('stream/promises');
 const fsPromises = fs.promises;
 const { ZipArchive } = require('archiver');
 const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
 const { Document, Packer, Paragraph, TextRun } = require('docx');
+const { HttpError } = require('./httpError');
+
+// Covers Latin, Hindi and other Devanagari languages, Greek, and Cyrillic
+const UNICODE_FONT_PATH = path.join(__dirname, 'fonts', 'NotoSans-Regular.ttf');
 
 function escapeXmlText(text) {
   return String(text || '')
@@ -101,7 +107,7 @@ async function createOdtFromText(text, outputPath) {
   });
 }
 
-async function createPdfFromText(text, outputPath) {
+async function createLatinPdf(text, outputPath) {
   const pdfDoc = await PDFDocument.create();
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontSize = 11;
@@ -156,6 +162,108 @@ async function createPdfFromText(text, outputPath) {
 
   const pdfBytes = await pdfDoc.save();
   await fsPromises.writeFile(outputPath, pdfBytes);
+}
+
+/** Refuses text the font mostly cannot draw. A few missing characters are drawn as empty boxes instead. */
+function assertFontCovers(text) {
+  const font = require('fontkit').openSync(UNICODE_FONT_PATH);
+  const visible = text.replace(/[\s\p{C}]/gu, '');
+  let total = 0;
+  let missing = 0;
+  for (const ch of visible) {
+    total += 1;
+    if (!font.hasGlyphForCodePoint(ch.codePointAt(0))) missing += 1;
+  }
+  if (missing > total / 2) {
+    throw new HttpError(400, 'PDF output does not support the language of this text yet. Try DOCX, ODT, or TXT instead.');
+  }
+}
+
+/** Splits a word that is wider than a line, without separating a letter from its vowel signs. */
+function breakLongWord(word, fits) {
+  const parts = [];
+  let current = '';
+  for (const { segment } of new Intl.Segmenter().segment(word)) {
+    if (current && !fits(current + segment)) {
+      parts.push(current);
+      current = '';
+    }
+    current += segment;
+  }
+  return [...parts, current];
+}
+
+function wrapParagraph(paragraph, measure, maxWidth) {
+  const fits = (value) => measure(value) <= maxWidth;
+  const spaceWidth = measure(' ');
+  const lines = [];
+  let line = '';
+  let lineWidth = 0;
+  const words = paragraph.split(/\s+/).filter(Boolean);
+  for (const part of words.flatMap((word) => (fits(word) ? word : breakLongWord(word, fits)))) {
+    const width = measure(part);
+    if (line && lineWidth + spaceWidth + width > maxWidth) {
+      lines.push(line);
+      line = '';
+    }
+    lineWidth = line ? lineWidth + spaceWidth + width : width;
+    line = line ? `${line} ${part}` : part;
+  }
+  return [...lines, line];
+}
+
+/** pdf-lib ignores the glyph positions that Hindi needs, so this uses pdfkit, which applies them. */
+async function createUnicodePdf(text, outputPath) {
+  const PdfKitDocument = require('pdfkit');
+
+  // Glyphs are stored in drawing order, which scrambles Hindi when copied or searched, so each line also
+  // carries its real text. The markers must sit right around the text block: pdfkit flips the page
+  // outside it, and PDF readers then return the text in the wrong order.
+  class PdfDocument extends PdfKitDocument {
+    addContent(operator) {
+      if (operator === 'BT') {
+        const hex = Buffer.from(this.lineText, 'utf16le').swap16().toString('hex');
+        super.addContent(`/Span <</ActualText <FEFF${hex}>>> BDC`);
+      }
+      super.addContent(operator);
+      if (operator === 'ET') super.addContent('EMC');
+      return this;
+    }
+  }
+
+  const margin = 48;
+  const lineHeight = 17;
+  // Joiners (U+200C and U+200D) change how Hindi letters combine, so they stay
+  const cleaned = text.normalize('NFC').replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u200B\u2060\uFEFF]/g, '');
+  assertFontCovers(cleaned);
+
+  const doc = new PdfDocument({ size: 'LETTER', margin: 0, font: UNICODE_FONT_PATH });
+  const written = pipeline(doc, fs.createWriteStream(outputPath));
+  doc.fontSize(11).fillColor('#141414');
+  const maxWidth = doc.page.width - margin * 2;
+  let y = margin;
+
+  for (const paragraph of cleaned.split('\n')) {
+    for (const line of wrapParagraph(paragraph, (value) => doc.widthOfString(value), maxWidth)) {
+      if (y + lineHeight > doc.page.height - margin) {
+        doc.addPage();
+        y = margin;
+      }
+      if (line) {
+        doc.lineText = line;
+        doc.text(line, margin, y, { lineBreak: false });
+      }
+      y += lineHeight;
+    }
+  }
+  doc.end();
+  await written;
+}
+
+async function createPdfFromText(text, outputPath) {
+  const content = String(text || '');
+  if (/[^\u0000-\u00FF]/.test(content.replace(/^\uFEFF/, ''))) await createUnicodePdf(content, outputPath);
+  else await createLatinPdf(content, outputPath);
 }
 
 async function writeTextAsFormat(text, outputPath, format) {

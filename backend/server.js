@@ -230,13 +230,13 @@ async function ensureDirectories() {
 
 const defaultOrigins =
   process.env.NODE_ENV === 'production'
-    ? ['https://fileconverter-6uso.vercel.app']
+    ? ['https://fileconverter-sand.vercel.app']
     : [
         'http://localhost:5173',
         'http://127.0.0.1:5173',
         'http://localhost:4173',
         'http://127.0.0.1:4173',
-        'https://fileconverter-6uso.vercel.app',
+        'https://fileconverter-sand.vercel.app',
       ];
 
 const envOrigins = process.env.FRONTEND_URL

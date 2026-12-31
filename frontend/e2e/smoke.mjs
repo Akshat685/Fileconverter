@@ -97,7 +97,7 @@ try {
     const footer = await page.locator('footer').textContent();
     assert(footer?.includes('©2026 Akshat All rights reserved.'), 'Footer copyright mismatch');
     const canonical = await page.locator('link[rel="canonical"]').getAttribute('href');
-    assert(canonical === 'https://fileconverter-6uso.vercel.app/', `Unexpected canonical: ${canonical}`);
+    assert(canonical === 'https://fileconverter-sand.vercel.app/', `Unexpected canonical: ${canonical}`);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
     assert(!overflow, 'Horizontal overflow on desktop home');
   });

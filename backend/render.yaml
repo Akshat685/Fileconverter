@@ -12,7 +12,7 @@ services:
       - key: PORT
         value: 5000
       - key: FRONTEND_URL
-        value: https://fileconverter-6uso.vercel.app
+        value: https://fileconverter-sand.vercel.app
       - key: CONVERSION_TIMEOUT
         value: 120000
       - key: NODE_ENV
