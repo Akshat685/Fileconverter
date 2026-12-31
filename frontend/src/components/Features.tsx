@@ -9,7 +9,7 @@ const CAPABILITIES = [
   {
     index: "01",
     icon: Layers,
-    title: "300+ formats supported",
+    title: "Over 40 input formats",
     description:
       "Built for cross-format workflows across images, PDFs, documents, audio, video, and archives in one unified toolset.",
   },
@@ -32,7 +32,7 @@ const CAPABILITIES = [
     icon: ShieldCheck,
     title: "Private by design",
     description:
-      "Uploaded files are handled strictly for conversion and deleted automatically after download — no account required.",
+      "Common image conversions never leave your browser. Other files are deleted from our server once your results are ready, and you never need an account.",
   },
 ] as const;
 

@@ -598,7 +598,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
     });
     if (unsupportedDoc) {
       setErrorMessage(
-        `Converting "${unsupportedDoc.file.name}" requires LibreOffice on the server. Supported document inputs are PDF and TXT.`
+        `Converting "${unsupportedDoc.file.name}" is not supported yet.`
       );
       return;
     }
@@ -771,6 +771,13 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
               const fileRes = await fetch(`${API_URL}${file.path}`);
               if (!fileRes.ok) throw new Error(`Download fetch failed (${fileRes.status})`);
               const blob = await fileRes.blob();
+              // The result is safe in this tab, so remove the server copy. If this fails, the server's
+              // own cleanup removes it within about 20 minutes.
+              const serverFile = file.path.split("/").pop() || "";
+              void fetch(`${API_URL}/api/delete/${encodeURIComponent(serverFile)}`, {
+                method: "DELETE",
+                keepalive: true,
+              }).catch(() => {});
               const url = URL.createObjectURL(blob);
               convertedUrlsRef.current.add(url);
               const originalId = serverTasks[index].id;
@@ -1311,7 +1318,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                                 </span>
                               ) : isUnsupportedDoc ? (
                                 <span className="rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-xs font-medium text-warn">
-                                  Requires LibreOffice (use PDF or TXT)
+                                  Not supported yet
                                 </span>
                               ) : (
                                 <div className="flex items-center gap-2">
@@ -1480,7 +1487,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
         {/* Action Bar */}
         <div className="mt-6 flex flex-col gap-3 border-t border-line pt-5 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-xs text-ink-muted">
-            Verify source files match their extensions before converting. Outputs delete automatically after download.
+            Verify source files match their extensions before converting. Server copies are deleted once your results are ready.
           </p>
 
           <div className="flex flex-wrap items-center gap-2.5">

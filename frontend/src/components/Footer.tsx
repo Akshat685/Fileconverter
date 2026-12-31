@@ -33,8 +33,8 @@ export default function Footer() {
             </Link>
             <p className="max-w-sm text-sm leading-relaxed text-ink-muted">
               An online utility for converting images, documents, PDFs, audio, video, and archives
-              directly in your browser. Files are processed strictly for conversion and removed
-              automatically after download.
+              online. Files are used only for conversion, and server copies are deleted once your
+              results are ready.
             </p>
             <div className="inline-flex items-center gap-2 rounded-full border border-line bg-surface-subtle px-3 py-1.5 font-mono text-[11px] text-ink-secondary">
               <span className="h-1.5 w-1.5 rounded-full bg-ok" aria-hidden="true" />

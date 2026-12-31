@@ -135,6 +135,10 @@ try {
     await page.locator('input[type="file"]').setInputFiles([
       { name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('Hello E2E TXT to PDF') },
     ]);
+    const conversionDone = page.waitForResponse((r) => r.url().endsWith('/api/convert') && r.request().method() === 'POST');
+    const deletion = page.waitForResponse((r) => r.url().includes('/api/delete/') && r.request().method() === 'DELETE');
+    conversionDone.catch(() => {});
+    deletion.catch(() => {});
     await page.keyboard.press('Control+Enter');
     try {
       await page.getByRole('button', { name: /Download/i }).waitFor({ state: 'visible', timeout: 10000 });
@@ -142,6 +146,10 @@ try {
       const alertText = await page.getByRole('alert').textContent().catch(() => null);
       throw new Error(`${err.message}${alertText ? ` | Alert shown: ${alertText.trim()}` : ''}`);
     }
+    const serverFile = (await (await conversionDone).json()).files[0].path;
+    await deletion;
+    const afterwards = await fetch(`http://127.0.0.1:5000${serverFile}`);
+    assert(afterwards.status === 404, `Server copy still available after the result arrived: ${afterwards.status}`);
     await page.getByRole('button', { name: /Clear queue/i }).click();
     await page.getByRole('button', { name: /Confirm/i }).click();
     await page.getByText('Queue (1/5)').waitFor({ state: 'detached', timeout: 2000 });
@@ -166,6 +174,26 @@ try {
     await page.getByRole('dialog').waitFor({ state: 'visible' });
     await page.keyboard.press('Escape');
     await page.getByRole('dialog').waitFor({ state: 'detached', timeout: 2000 });
+  });
+
+  await test('Every related converter link offers its conversion', async () => {
+    const links = new Set();
+    for (const source of ['mp3', 'wav', 'aac', 'flac', 'mp4', 'avi', 'mov', 'webm', 'zip', '7z', 'pdf', 'txt', 'png', 'jpg', 'webp', 'svg', 'gif']) {
+      await page.goto(`${FRONTEND_URL}/converter/${source}-to-x`, { waitUntil: 'domcontentloaded' });
+      const section = page.getByRole('region', { name: 'Related converters' });
+      for (const href of await section.locator('a[href*="-to-"]').evaluateAll((els) => els.map((el) => el.getAttribute('href')))) {
+        links.add(href);
+      }
+    }
+    assert(links.size >= 70, `Expected at least 70 related links, found ${links.size}`);
+    for (const href of links) {
+      const [, source, target] = href.match(/\/([^/]+)-to-([^/]+)$/);
+      await page.goto(FRONTEND_URL + href, { waitUntil: 'domcontentloaded' });
+      await page.locator('input[type="file"]').setInputFiles({ name: `file.${source}`, mimeType: 'application/octet-stream', buffer: Buffer.from('x') });
+      await page.locator('button[aria-expanded]', { hasText: new RegExp(`^${target}$`, 'i') }).waitFor({ state: 'visible', timeout: 3000 }).catch(() => {
+        throw new Error(`${href} does not offer ${target}`);
+      });
+    }
   });
 
   await test('Mobile 375px layout & zero CLS regression check', async () => {

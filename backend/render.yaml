@@ -17,3 +17,9 @@ services:
         value: 120000
       - key: NODE_ENV
         value: production
+      # The free plan has 512 MB of memory
+      - key: MAX_CONCURRENT_CONVERSIONS
+        value: 1
+      # Confirm on the live service: the server logs a warning if this number is wrong
+      - key: TRUST_PROXY_HOPS
+        value: 1

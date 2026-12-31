@@ -41,14 +41,13 @@ export default function About() {
           platform is designed to make the process seamless and hassle-free.
         </p>
         <p>
-          Our mission is to provide a one-stop solution for all your file conversion needs. With
-          support for hundreds of file formats, advanced conversion options, and a user-friendly
-          interface, <strong className="font-semibold text-ink">Convertio.info</strong> is trusted
-          by millions of users worldwide.
+          <strong className="font-semibold text-ink">Convertio.info</strong> accepts more than 40 file
+          formats. You can convert up to 5 files at a time, choose a compression level, and download
+          everything as one ZIP.
         </p>
         <p>
-          We prioritize your privacy, security, and convenience, ensuring that your files are
-          handled with care and precision.
+          Common image conversions run entirely in your browser. Other files are sent to our server
+          for conversion, and the copies there are deleted once your results are ready.
         </p>
         <p>Join us today and experience the easiest way to convert files online.</p>
       </div>

@@ -33,10 +33,10 @@ export const FORMAT_OPTIONS: FormatOptionGroups = {
     pdf_to_image: ["JPG", "PNG", "GIF"],
   },
   audio: {
-    audio: ["FLAC", "OGG", "OPUS", "WAV"],
+    audio: ["MP3", "WAV", "FLAC", "AAC", "OGG", "OPUS", "AIFF", "WMA"],
   },
   video: {
-    video: ["AVI", "FLV"],
+    video: ["MP4", "MOV", "WEBM", "MKV", "AVI", "FLV"],
   },
   document: ["PDF", "DOCX", "TXT", "RTF", "ODT"],
   archive: ["ZIP", "7Z"],
@@ -117,7 +117,7 @@ export const CONVERTER_CATEGORIES: ConverterCategoryMeta[] = [
     slug: "document",
     label: "Document Converter",
     shortLabel: "Documents",
-    description: "Convert PDF, TXT, DOCX, DOC, RTF, ODT, HTML, PPTX, and XLSX into PDF, DOCX, TXT, RTF, or ODT.",
+    description: "Convert PDF, TXT, DOCX, DOC, RTF, ODT, HTML, PPTX, and XLSX into PDF, DOCX, TXT, RTF, or ODT. Text is kept, but layout and images may not be.",
     extensions: ["PDF", "TXT", "DOCX", "DOC", "RTF", "ODT", "HTML", "PPTX", "XLSX"],
     popularPairs: [
       { from: "PDF", to: "DOCX", slug: "pdf-to-docx" },
@@ -133,7 +133,7 @@ export const CONVERTER_CATEGORIES: ConverterCategoryMeta[] = [
     slug: "audio",
     label: "Audio Converter",
     shortLabel: "Audio",
-    description: "Convert MP3, WAV, AAC, FLAC, OGG, and OPUS with crisp bitrate integrity.",
+    description: "Convert between MP3, WAV, FLAC, AAC, OGG, OPUS, AIFF, and WMA.",
     extensions: ["MP3", "WAV", "AAC", "FLAC", "OGG", "OPUS", "WMA", "AIFF", "M4V", "MMF", "3G2"],
     popularPairs: [
       { from: "MP3", to: "WAV", slug: "mp3-to-wav" },
@@ -149,7 +149,7 @@ export const CONVERTER_CATEGORIES: ConverterCategoryMeta[] = [
     slug: "video",
     label: "Video Converter",
     shortLabel: "Video",
-    description: "Transcode MP4, AVI, MOV, WEBM, MKV, FLV, and WMV clips via FFmpeg.",
+    description: "Convert clips to MP4, MOV, WEBM, MKV, AVI, or FLV. Videos above 1080p may be scaled down.",
     extensions: ["MP4", "AVI", "MOV", "WEBM", "MKV", "FLV", "WMV", "3GP", "MPG", "OGV"],
     popularPairs: [
       { from: "MP4", to: "AVI", slug: "mp4-to-avi" },
@@ -165,7 +165,7 @@ export const CONVERTER_CATEGORIES: ConverterCategoryMeta[] = [
     slug: "archive",
     label: "Archive Converter",
     shortLabel: "Archives",
-    description: "Package and re-compress files cleanly into ZIP or 7Z archives.",
+    description: "Pack a ZIP or 7Z file into the other format. The original archive is stored inside, not unpacked.",
     extensions: ["ZIP", "7Z"],
     popularPairs: [
       { from: "7Z", to: "ZIP", slug: "7z-to-zip" },
@@ -190,7 +190,7 @@ export const CONVERTER_CATEGORIES: ConverterCategoryMeta[] = [
     slug: "ebook",
     label: "Ebook Converter",
     shortLabel: "Ebooks",
-    description: "Convert EPUB and FB2 ebooks directly into PDF, DOCX, TXT, RTF, or ODT.",
+    description: "Convert the text of EPUB and FB2 ebooks into PDF, DOCX, TXT, RTF, or ODT.",
     extensions: ["EPUB", "FB2"],
     popularPairs: [
       { from: "EPUB", to: "PDF", slug: "epub-to-pdf" },

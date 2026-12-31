@@ -31,7 +31,7 @@ function getSteps(converterType: string): Array<{ title: string; detail: string 
     {
       title: "Download your results",
       detail:
-        'Click "Download" on individual files or "Download all" once the batch completes. Temporary server copies are removed after download.',
+        'Click "Download" on individual files or "Download all" once the batch completes. Server copies are deleted as soon as your results are ready.',
     },
   ];
 }

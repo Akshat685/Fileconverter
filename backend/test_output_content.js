@@ -1,0 +1,154 @@
+/** Opens converted files and checks what is inside them, not only that a file came back. */
+const assert = require('node:assert/strict');
+const { execFileSync, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const ffmpegPath = require('ffmpeg-static');
+const sharp = require('sharp');
+const { zipSync, strToU8 } = require('fflate');
+const { runSuite } = require('./test_helpers');
+
+function solid(width, height, background) {
+  return sharp({ create: { width, height, channels: 3, background } });
+}
+
+async function createAnimation() {
+  const frames = await Promise.all(['red', 'lime', 'blue'].map((color) => solid(40, 30, color).png().toBuffer()));
+  return sharp(frames, { join: { animated: true } }).gif({ delay: [100, 200, 300] }).toBuffer();
+}
+
+function createXlsx(rows, sharedStrings) {
+  return Buffer.from(
+    zipSync({
+      'xl/sharedStrings.xml': strToU8(`<sst>${sharedStrings}</sst>`),
+      'xl/worksheets/sheet1.xml': strToU8(`<worksheet><cols><col min="1"/></cols><sheetData>${rows}</sheetData></worksheet>`),
+    })
+  );
+}
+
+const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fc-media-'));
+process.on('exit', () => fs.rmSync(mediaDir, { recursive: true, force: true }));
+
+/** Creates a media file from FFmpeg arguments and returns its bytes. */
+function createMedia(name, args) {
+  const file = path.join(mediaDir, name);
+  execFileSync(ffmpegPath, ['-y', '-loglevel', 'error', ...args, file]);
+  return fs.readFileSync(file);
+}
+
+/** Decodes a media file completely and returns FFmpeg's description of it. */
+function describeMedia(name, data) {
+  const file = path.join(mediaDir, name);
+  fs.writeFileSync(file, data);
+  const { status, stderr } = spawnSync(ffmpegPath, ['-hide_banner', '-xerror', '-i', file, '-f', 'null', '-'], { encoding: 'utf8' });
+  assert.equal(status, 0, `${name} cannot be played: ${stderr.slice(-300)}`);
+  return stderr.slice(0, stderr.indexOf('Stream mapping'));
+}
+
+const testVideo = (size) => ['-f', 'lavfi', '-i', `testsrc2=size=${size}:rate=10:duration=1`];
+const testTone = ['-f', 'lavfi', '-i', 'sine=440:duration=1'];
+
+runSuite('OUTPUT CONTENT', { port: 5057, env: { TRUST_PROXY_HOPS: '1' } }, async ({ convertToBuffer, convert, check }) => {
+  await check('XLSX -> TXT keeps text next to blank cells', async () => {
+    const rows =
+      '<row r="1"><c r="A1" s="1"/><c r="B1" t="s"><v>2</v></c><c r="C1"><v>42</v></c></row>' +
+      '<row r="2" s="1"/>' +
+      '<row r="3"><c r="A3" t="s"><v>0</v></c><c r="D3" t="inlineStr"><is><t>far</t></is></c></row>' +
+      '<row r="4"><c r="XFD4"><v>7</v></c></row>';
+    const strings = '<si><t>Name</t></si><si/><si><r><t>Al</t></r><r><t>ice</t></r></si>';
+    const text = (await convertToBuffer('sheet.xlsx', createXlsx(rows, strings), 'document', 'txt')).toString();
+    assert.equal(text, 'Sheet 1\n | Alice | 42\nName |  |  | far\n7');
+  });
+
+  await check('Animated GIF keeps every frame and its timing', async () => {
+    const gif = await createAnimation();
+    const conversions = [
+      ['compressor', 'gif'],
+      ['image', 'webp'],
+      ['image', 'gif'],
+    ];
+    for (const [type, target] of conversions) {
+      const output = await convertToBuffer('spin.gif', gif, type, target, { quality: 60 });
+      const { pages, width, pageHeight, delay } = await sharp(output, { animated: true }).metadata();
+      assert.deepEqual({ pages, width, pageHeight, delay }, { pages: 3, width: 40, pageHeight: 30, delay: [100, 200, 300] });
+    }
+    // Formats without animation still get the first frame
+    const { width, height } = await sharp(await convertToBuffer('spin.gif', gif, 'image', 'png')).metadata();
+    assert.deepEqual([width, height], [40, 30]);
+  });
+
+  await check('Oversized animation rejected with 413', async () => {
+    const frame = await solid(4000, 3000, 'red').png().toBuffer();
+    const other = await solid(4000, 3000, 'blue').png().toBuffer();
+    const frames = Array.from({ length: 9 }, (_, i) => (i % 2 ? other : frame));
+    const gif = await sharp(frames, { join: { animated: true }, limitInputPixels: false }).gif({ effort: 1 }).toBuffer();
+    assert.equal((await convert('huge.gif', gif, 'compressor', 'gif')).status, 413);
+  });
+
+  await check('Transparent images get a white background as JPG', async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><circle cx="50" cy="50" r="20" fill="red"/></svg>';
+    const png = await sharp(Buffer.from(svg)).png().toBuffer();
+    const gif = await sharp(Buffer.from(svg)).gif().toBuffer();
+    for (const [name, data] of [['logo.svg', svg], ['logo.png', png], ['logo.gif', gif]]) {
+      const pixels = await sharp(await convertToBuffer(name, data, 'image', 'jpg')).raw().toBuffer();
+      assert.deepEqual([...pixels.subarray(0, 3)], [255, 255, 255], name);
+    }
+  });
+
+  await check('Rotated phone photos come out upright', async () => {
+    const photo = await solid(80, 40, 'red').jpeg().withMetadata({ orientation: 6 }).toBuffer();
+    for (const target of ['gif', 'tiff', 'png', 'jpg']) {
+      const { width, height, orientation = 1 } = await sharp(await convertToBuffer('photo.jpg', photo, 'image', target)).metadata();
+      assert.deepEqual([width, height, orientation], [40, 80, 1], target);
+    }
+  });
+
+  await check('Every audio format offered on the site is playable', async () => {
+    const mp3 = createMedia('tone.mp3', testTone);
+    const codecs = { mp3: 'mp3', wav: 'pcm_s16le', flac: 'flac', aac: 'aac', ogg: 'vorbis', opus: 'opus', aiff: 'pcm_s16be', wma: 'wmav2' };
+    for (const [target, codec] of Object.entries(codecs)) {
+      const info = describeMedia(`out.${target}`, await convertToBuffer('tone.mp3', mp3, 'audio', target));
+      assert.match(info, new RegExp(`Audio: ${codec}`), target);
+    }
+  });
+
+  await check('Audio outputs contain no video track', async () => {
+    const clip = createMedia('clip.m4v', [...testVideo('320x240'), ...testTone, '-c:v', 'libx264', '-c:a', 'aac', '-f', 'mp4']);
+    for (const target of ['mp3', 'flac', 'ogg', 'wma']) {
+      assert.doesNotMatch(describeMedia(`track.${target}`, await convertToBuffer('clip.m4v', clip, 'audio', target)), /Video:/, target);
+    }
+  });
+
+  await check('MP4, MOV and MKV swap containers without re-encoding', async () => {
+    const mp4 = createMedia('clip.mp4', [...testVideo('2560x1440'), ...testTone, '-pix_fmt', 'yuv420p']);
+    for (const target of ['mov', 'mkv']) {
+      const info = describeMedia(`copy.${target}`, await convertToBuffer('clip.mp4', mp4, 'video', target));
+      assert.match(info, /Video: h264.*2560x1440/, target);
+      assert.match(info, /Audio: aac/, target);
+    }
+  });
+
+  await check('Every video format offered on the site is playable', async () => {
+    // Odd sizes are valid in AVI but not in H.264
+    const avi = createMedia('odd.avi', [...testVideo('321x241'), ...testTone, '-c:v', 'mpeg4']);
+    const codecs = { mp4: 'h264', mov: 'h264', mkv: 'h264', webm: 'vp8', flv: 'flv1', avi: 'mpeg4' };
+    for (const [target, codec] of Object.entries(codecs)) {
+      const info = describeMedia(`video.${target}`, await convertToBuffer('odd.avi', avi, 'video', target));
+      assert.match(info, new RegExp(`Video: ${codec}`), target);
+      assert.match(info, /Audio:/, target);
+    }
+  });
+
+  await check('Videos above 1080p are scaled down when re-encoded', async () => {
+    const tall = createMedia('tall.avi', [...testVideo('1440x2560'), '-c:v', 'mpeg4']);
+    const info = describeMedia('tall.mp4', await convertToBuffer('tall.avi', tall, 'video', 'mp4'));
+    assert.match(info, /1080x1920/);
+  });
+
+  await check('FB2 -> TXT leaves out embedded cover data', async () => {
+    const cover = Buffer.alloc(3000, 7).toString('base64');
+    const book = `<?xml version="1.0"?><FictionBook><body><p>Hello</p></body><binary id="cover.jpg" content-type="image/jpeg">${cover}</binary></FictionBook>`;
+    assert.equal((await convertToBuffer('book.fb2', book, 'ebook', 'txt')).toString(), 'Hello');
+  });
+});

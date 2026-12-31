@@ -1,6 +1,6 @@
 const fsPromises = require('node:fs').promises;
 const path = require('node:path');
-const { unzipSync } = require('fflate');
+const { unzipSync, zipSync } = require('fflate');
 const mammoth = require('mammoth');
 const WordExtractor = require('word-extractor');
 const sharp = require('sharp');
@@ -9,7 +9,7 @@ const MAX_ZIP_ENTRIES = 500;
 const MAX_ZIP_UNCOMPRESSED_BYTES = 50 * 1024 * 1024;
 const MAX_RASTER_DIM = 8192;
 
-function safeUnzip(buffer) {
+function safeUnzip(buffer, accept = () => true) {
   let totalBytes = 0;
   let count = 0;
   return unzipSync(new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength), {
@@ -18,6 +18,7 @@ function safeUnzip(buffer) {
       if (count > MAX_ZIP_ENTRIES) {
         throw new Error('Archive exceeds maximum allowed file count.');
       }
+      if (!accept(file.name)) return false;
       totalBytes += file.originalSize || 0;
       if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
         throw new Error('Archive exceeds maximum uncompressed safety limit (50 MB).');
@@ -45,14 +46,65 @@ function decodeHtmlEntities(input) {
     });
 }
 
+// "binary" holds base64 images in FB2 books
+const HTML_SKIPPED_ELEMENTS = new Set(['script', 'style', 'head', 'noscript', 'svg', 'binary']);
+const HTML_LINE_BREAK_TAG = /^<(?:br|hr)\b/i;
+const HTML_BLOCK_END_TAG = /^<\/(?:p|div|li|tr|h[1-6]|section|article|blockquote|title|p:p|text:p|text:h)\s*>/i;
+
+/**
+ * Replaces markup with text in one forward pass. Searches that find nothing are remembered, so
+ * unclosed tags or comments cannot cause the file to be rescanned for each one.
+ */
+function stripMarkup(src) {
+  const notFound = new Set();
+  const findEnd = (pattern, from) => {
+    if (notFound.has(pattern)) return -1;
+    const re = new RegExp(pattern, 'gi');
+    re.lastIndex = from;
+    if (re.exec(src)) return re.lastIndex;
+    notFound.add(pattern);
+    return -1;
+  };
+
+  const out = [];
+  let pos = 0;
+  while (pos < src.length) {
+    const open = src.indexOf('<', pos);
+    if (open === -1) break;
+    out.push(src.slice(pos, open));
+
+    if (src.startsWith('<!--', open)) {
+      const end = findEnd('-->', open + 4);
+      if (end !== -1) {
+        pos = end;
+        continue;
+      }
+    }
+
+    // A bare "<", as in "a < b", is text
+    const tagEnd = /[a-z/!?]/i.test(src[open + 1] || '') ? findEnd('>', open + 1) : -1;
+    if (tagEnd === -1) {
+      out.push('<');
+      pos = open + 1;
+      continue;
+    }
+
+    const tag = src.slice(open, tagEnd);
+    pos = tagEnd;
+    const name = (/^<([a-z][a-z0-9:]*)/i.exec(tag)?.[1] || '').toLowerCase();
+    if (HTML_SKIPPED_ELEMENTS.has(name) && !tag.endsWith('/>')) {
+      const end = findEnd(`</${name}\\s*>`, tagEnd);
+      if (end !== -1) pos = end;
+    } else {
+      out.push(HTML_LINE_BREAK_TAG.test(tag) || HTML_BLOCK_END_TAG.test(tag) ? '\n' : ' ');
+    }
+  }
+  out.push(src.slice(pos));
+  return out.join('');
+}
+
 function extractTextFromHtml(html) {
-  const cleaned = String(html || '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<(script|style|head|noscript|svg)[^>]*>[\s\S]*?<\/\1>/gi, '')
-    .replace(/<(br|hr)\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|li|tr|h[1-6]|section|article|blockquote|title|p:p|text:p|text:h)>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ');
-  return decodeHtmlEntities(cleaned)
+  return decodeHtmlEntities(stripMarkup(String(html || '')))
     .split(/\r?\n/)
     .map((line) => line.replace(/[ \t]+/g, ' ').trim())
     .filter(Boolean)
@@ -165,20 +217,15 @@ async function decodeWbmpToPng(inputPath, outputPath) {
   if (buf.length < expected) {
     throw new Error('Truncated WBMP pixel data.');
   }
-  const rgba = Buffer.alloc(width * height * 4);
+  const gray = Buffer.alloc(width * height);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const byte = buf[state.offset + y * rowBytes + (x >> 3)];
       const isWhite = (byte >> (7 - (x & 7))) & 1;
-      const val = isWhite ? 255 : 0;
-      const px = (y * width + x) * 4;
-      rgba[px] = val;
-      rgba[px + 1] = val;
-      rgba[px + 2] = val;
-      rgba[px + 3] = 255;
+      gray[y * width + x] = isWhite ? 255 : 0;
     }
   }
-  await sharp(rgba, { raw: { width, height, channels: 4 } }).png().toFile(outputPath);
+  await sharp(gray, { raw: { width, height, channels: 1 } }).png().toFile(outputPath);
 }
 
 function tryConvertSimpleEpsToSvg(epsText) {
@@ -275,7 +322,7 @@ async function decodeEpsToPng(inputPath, outputPath) {
     const tiffOffset = buf.readUInt32LE(20);
     const tiffLen = buf.readUInt32LE(24);
     if (tiffOffset > 0 && tiffLen > 0 && tiffOffset + tiffLen <= buf.length) {
-      await sharp(buf.subarray(tiffOffset, tiffOffset + tiffLen)).png().toFile(outputPath);
+      await sharp(buf.subarray(tiffOffset, tiffOffset + tiffLen), { limitInputPixels: MAX_RASTER_DIM * MAX_RASTER_DIM }).png().toFile(outputPath);
       return;
     }
   }
@@ -336,18 +383,39 @@ function extractTextFromPptxBuffer(buf) {
   return sections.join('\n\n');
 }
 
+// Past this, a stray far-right cell would add long runs of separators to its row
+const MAX_ALIGNED_COLUMNS = 256;
+
+/** Zero-based column from a reference such as "C5", or null when the cell has none. */
+function getColumnIndex(cellAttrs) {
+  const letters = cellAttrs.match(/\br="([A-Z]{1,3})\d+"/i)?.[1];
+  if (!letters) return null;
+  return [...letters.toUpperCase()].reduce((sum, ch) => sum * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+}
+
+function readCellValue(cellAttrs, inner, sharedStrings) {
+  const cellType = cellAttrs.match(/\bt="([^"]+)"/)?.[1];
+  if (cellType === 'inlineStr') {
+    return decodeHtmlEntities(inner.match(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/i)?.[1]);
+  }
+  const value = inner.match(/<v>([\s\S]*?)<\/v>/i)?.[1];
+  if (value === undefined) return '';
+  return cellType === 's' ? (sharedStrings[parseInt(value, 10)] ?? '') : decodeHtmlEntities(value);
+}
+
 function extractTextFromXlsxBuffer(buf) {
   const entries = safeUnzip(buf);
   const sharedStrings = [];
   const ssXml = getZipEntryText(entries, 'xl/sharedStrings.xml');
   if (ssXml) {
-    const siRe = /<si>([\s\S]*?)<\/si>/gi;
+    // Empty entries can be self-closing. They still count, because cells refer to strings by position.
+    const siRe = /<si\b[^>]*?(?:\/>|>([\s\S]*?)<\/si>)/gi;
     let m;
     while ((m = siRe.exec(ssXml)) !== null) {
       const parts = [];
       const tRe = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/gi;
       let tm;
-      while ((tm = tRe.exec(m[1])) !== null) parts.push(decodeHtmlEntities(tm[1]));
+      while ((tm = tRe.exec(m[1] || '')) !== null) parts.push(decodeHtmlEntities(tm[1]));
       sharedStrings.push(parts.join(''));
     }
   }
@@ -362,30 +430,21 @@ function extractTextFromXlsxBuffer(buf) {
     const label = key.match(/sheet(\d+)\.xml/i)[1];
     const xml = Buffer.from(entries[key]).toString('utf8');
     const rows = [];
-    const rowRe = /<row[^>]*>([\s\S]*?)<\/row>/gi;
+    const rowRe = /<row\b[^>]*?(?:\/>|>([\s\S]*?)<\/row>)/gi;
     let rm;
     while ((rm = rowRe.exec(xml)) !== null) {
       const cells = [];
-      const cRe = /<c([^>]*)>([\s\S]*?)<\/c>/gi;
+      const cRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gi;
       let cm;
-      while ((cm = cRe.exec(rm[1])) !== null) {
-        const attrs = cm[1];
-        const inner = cm[2];
-        const typeMatch = attrs.match(/t="([^"]+)"/);
-        const cellType = typeMatch ? typeMatch[1] : '';
-        if (cellType === 'inlineStr') {
-          const tm = inner.match(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/i);
-          cells.push(tm ? decodeHtmlEntities(tm[1]) : '');
-        } else {
-          const vm = inner.match(/<v>([\s\S]*?)<\/v>/i);
-          if (!vm) continue;
-          if (cellType === 's') {
-            const idx = parseInt(vm[1], 10);
-            cells.push(sharedStrings[idx] ?? '');
-          } else {
-            cells.push(decodeHtmlEntities(vm[1]));
-          }
+      while ((cm = cRe.exec(rm[1] || '')) !== null) {
+        const value = readCellValue(cm[1], cm[2] || '', sharedStrings);
+        if (value === '') continue;
+        // Files may leave empty cells out, so take the column from the cell reference
+        const column = getColumnIndex(cm[1]);
+        if (column !== null && column < MAX_ALIGNED_COLUMNS) {
+          while (cells.length < column) cells.push('');
         }
+        cells.push(value);
       }
       if (cells.length > 0) rows.push(cells.join(' | '));
     }
@@ -480,7 +539,10 @@ async function extractTextFromDocument(inputPath, ext) {
     return extractTextFromRtf(await fsPromises.readFile(inputPath, 'utf8'));
   }
   if (cleanExt === 'docx') {
-    const result = await mammoth.extractRawText({ path: inputPath });
+    // Mammoth has no size limit of its own, so give it a copy that went through safeUnzip.
+    // Embedded media is dropped because only the text is read.
+    const entries = safeUnzip(await fsPromises.readFile(inputPath), (name) => /\.(xml|rels)$/i.test(name));
+    const result = await mammoth.extractRawText({ buffer: Buffer.from(zipSync(entries, { level: 0 })) });
     return result.value || '';
   }
   if (cleanExt === 'doc') {

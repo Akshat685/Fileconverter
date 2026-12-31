@@ -6,7 +6,6 @@ const fsPromises = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const cors = require('cors');
-const imgToPDFModule = require('image-to-pdf');
 const { execFile } = require('child_process');
 const util = require('util');
 const { fileTypeFromBuffer } = require('file-type');
@@ -18,10 +17,9 @@ const sevenZip = require('node-7z');
 const sevenBin = require('7zip-bin');
 const { ZipArchive } = require('archiver');
 const rateLimit = require('express-rate-limit');
-const { optimize: optimizeSvg } = require('svgo');
-const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
-const { Document, Packer, Paragraph, TextRun } = require('docx');
-const { decodeWbmpToPng, decodeEpsToPng, extractTextFromDocument } = require('./converters');
+const { HttpError } = require('./httpError');
+const { runDocumentTask } = require('./documentWorker');
+const { currentJobSignal, runConversion, throwIfJobStopped } = require('./jobs');
 
 if (ffmpegPath) {
   ffmpeg.setFfmpegPath(ffmpegPath);
@@ -42,35 +40,21 @@ if (process.platform !== 'win32' && sevenBin.path7za) {
   }
 }
 
-const execFilePromise = util.promisify(execFile);
-
-let imgToPDF = imgToPDFModule;
-if (typeof imgToPDFModule !== 'function' && imgToPDFModule.default && typeof imgToPDFModule.default === 'function') {
-  imgToPDF = imgToPDFModule.default;
-}
-
-let pdfParse = null;
-try {
-  const loaded = require('pdf-parse');
-  if (typeof loaded === 'function') {
-    pdfParse = loaded;
-  }
-} catch (err) {
-  console.warn('pdf-parse initialization failed:', err.message);
-}
-
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
+const execFileAsync = util.promisify(execFile);
+// Programs started during a conversion are stopped together with it
+const execFilePromise = (bin, args, options = {}) => execFileAsync(bin, args, { ...options, signal: currentJobSignal() });
 
 const app = express();
 app.disable('x-powered-by');
+// Number of proxies in front of this server. Rate limits need it to tell visitors apart, but too high a
+// number lets a visitor fake their address, so it stays 0 unless the host is known to use proxies.
+const trustedProxyHops = Math.max(0, parseInt(process.env.TRUST_PROXY_HOPS, 10) || 0);
+app.set('trust proxy', trustedProxyHops);
 
 const port = Number(process.env.PORT) || 5000;
 const conversionTimeout = Math.max(5000, parseInt(process.env.CONVERSION_TIMEOUT, 10) || 120000);
+// Uploads being received, waiting, or converting. Each can hold up to 500 MB on disk.
+const MAX_PENDING_REQUESTS = Math.max(1, parseInt(process.env.MAX_PENDING_REQUESTS, 10) || 10);
 const CONVERTED_FILE_TTL_MS = 15 * 60 * 1000;
 const CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -81,7 +65,39 @@ const SUPPORTED_COMPRESS_FORMATS = ['jpg', 'jpeg', 'png', 'gif', 'svg', 'pdf'];
 const IMAGE_INPUT_FORMATS = ['bmp', 'eps', 'gif', 'ico', 'png', 'svg', 'tga', 'tiff', 'wbmp', 'webp', 'jpg', 'jpeg'];
 const FFMPEG_DECODE_IMAGE_FORMATS = new Set(['bmp', 'ico', 'tga']);
 const SHARP_IMAGE_OUTPUTS = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'tiff', 'avif'];
-const DIRECT_IMAGE_TO_PDF_FORMATS = ['jpg', 'jpeg', 'png'];
+
+// Decoding cost grows with pixels, not file size: a 777 KB PNG can hold 256 megapixels.
+const MAX_IMAGE_PIXELS = 50_000_000;
+// These encoders hold the whole image in memory instead of streaming it
+const MAX_BUFFERED_IMAGE_PIXELS = 16_000_000;
+const BUFFERED_IMAGE_OUTPUTS = new Set(['gif', 'webp', 'avif']);
+// Animations are processed frame by frame, so this total limits time rather than memory
+const MAX_ANIMATION_PIXELS = 100_000_000;
+const ANIMATED_IMAGE_FORMATS = new Set(['gif', 'webp']);
+const MAX_PDF_PNG_BYTES = 8 * 1024 * 1024;
+const PDF_RENDER_DPI = 150;
+
+// FFmpeg picks a demuxer from file contents. Without these lists, a playlist (such as DASH) renamed
+// to .mp3 makes the server open whatever URLs or local files it names.
+const FFMPEG_MEDIA_INPUTS =
+  'mov,mp4,m4a,3gp,3g2,mj2,mp3,wav,w64,aac,flac,ogg,asf,aiff,avi,matroska,webm,flv,mpeg,mpegts,mmf,m4v,mpegvideo';
+const FFMPEG_IMAGE_INPUTS = 'bmp_pipe,ico,image2,png_pipe,jpeg_pipe';
+const ffmpegInputGuards = (formats) => ['-protocol_whitelist', 'file', '-format_whitelist', formats];
+
+// FFmpeg names for formats whose muxer is not called the same as the file extension
+const MEDIA_MUXERS = { aac: 'adts', wma: 'asf', wmv: 'asf', mkv: 'matroska', mpg: 'mpeg' };
+const AUDIO_ONLY_OUTPUTS = new Set(['mp3', 'wav', 'aac', 'flac', 'ogg', 'opus', 'wma', 'aiff']);
+const COVER_ART_OUTPUTS = new Set(['mp3', 'flac', 'aiff']);
+// These containers can usually share the same video data, so it is copied without re-encoding
+const COPYABLE_CONTAINERS = new Set(['mp4', 'mov', 'mkv']);
+// Every extra thread buffers more frames. One thread takes a 1080p MP4 from 984 MB to about 195 MB.
+const FFMPEG_THREADS = String(Math.max(1, parseInt(process.env.FFMPEG_THREADS, 10) || 1));
+// Fits inside 1920 x 1920 without enlarging, and keeps both sides even as these encoders require
+const LIMIT_TO_1080P =
+  "scale='trunc(iw*min(1,1920/max(iw,ih))/2)*2':'trunc(ih*min(1,1920/max(iw,ih))/2)*2'";
+const H264_OPTIONS = ['-c:v', 'libx264', '-preset', 'veryfast', '-x264-params', 'rc-lookahead=10', '-pix_fmt', 'yuv420p'];
+const VP8_OPTIONS = ['-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-crf', '20', '-b:v', '6M', '-pix_fmt', 'yuv420p'];
+
 const NATIVE_EBOOK_FORMATS = ['epub', 'fb2'];
 const DISABLED_EBOOK_FORMATS = ['mobi', 'azw3', 'lit', 'lrf', 'pdb', 'tcr'];
 
@@ -139,63 +155,39 @@ function resolveSafeConvertedPath(filename) {
   return resolved;
 }
 
-async function readUnpooledPdfUint8Array(inputPath) {
-  const raw = await fsPromises.readFile(inputPath);
-  // Copy into a dedicated ArrayBuffer so legacy pdf.js v1.10 never reads adjacent Node Buffer slab memory
-  const copy = new Uint8Array(raw.byteLength);
-  copy.set(raw);
-  return copy;
+const imageTimeout = { seconds: Math.ceil(conversionTimeout / 1000) };
+
+/** Opens a still image, turned upright if the camera stored a rotation. */
+function openImage(inputPath, maxPixels = MAX_IMAGE_PIXELS) {
+  return sharp(inputPath, { limitInputPixels: maxPixels }).timeout(imageTimeout).autoOrient();
 }
 
-function escapeXmlText(text) {
-  return String(text || '')
-    // eslint-disable-next-line no-control-regex
-    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-function escapeRtfText(text) {
-  let out = '';
-  for (const ch of String(text || '')) {
-    const code = ch.codePointAt(0);
-    if (ch === '\\') out += '\\\\';
-    else if (ch === '{') out += '\\{';
-    else if (ch === '}') out += '\\}';
-    else if (ch === '\n') out += '\\par\n';
-    else if (ch === '\r') continue;
-    else if (code > 127) {
-      if (code <= 32767) {
-        out += `\\u${code}?`;
-      } else {
-        const signed = code <= 65535 ? code - 65536 : 63;
-        out += `\\u${signed}?`;
-      }
-    } else {
-      out += ch;
-    }
+/** Opens every frame of an animation. Returns null for still images. */
+async function openAnimation(inputPath, displayName) {
+  const { pages = 1, width, height } = await sharp(inputPath, { limitInputPixels: false }).metadata();
+  if (pages < 2) return null;
+  if (width * height > MAX_BUFFERED_IMAGE_PIXELS || width * height * pages > MAX_ANIMATION_PIXELS) {
+    throw new HttpError(413, `The animation in "${displayName}" is too large. Try fewer frames or a smaller size.`);
   }
-  return out;
+  return sharp(inputPath, { animated: true, limitInputPixels: MAX_ANIMATION_PIXELS }).timeout(imageTimeout);
 }
 
-function withTimeout(promise, ms, onTimeout) {
-  let timer;
-  const timeoutPromise = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      if (typeof onTimeout === 'function') {
-        try {
-          onTimeout();
-        } catch {
-          // Ignore cleanup errors during abort
-        }
-      }
-      reject(new HttpError(504, `Conversion timed out after ${Math.round(ms / 1000)} seconds.`));
-    }, ms);
-  });
-  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+/** Huffman optimisation makes JPEGs smaller but buffers the whole image, so large ones go without it. */
+async function toJpeg(image, options = {}) {
+  const { width, height } = await image.metadata();
+  // JPEG has no transparency, and see-through areas would turn black
+  return image.flatten({ background: '#ffffff' }).jpeg({ ...options, optimiseCoding: width * height <= MAX_BUFFERED_IMAGE_PIXELS });
+}
+
+function toImageError(err, displayName, maxPixels, fallbackMessage) {
+  if (err instanceof HttpError) return err;
+  if (/pixel limit/i.test(err.message)) {
+    return new HttpError(
+      413,
+      `"${displayName}" is too large for this conversion. The limit is ${maxPixels / 1_000_000} megapixels.`
+    );
+  }
+  return new HttpError(400, fallbackMessage);
 }
 
 async function checkDependencies() {
@@ -271,7 +263,9 @@ app.use(cors(corsOptions));
 
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  console.log(`[${new Date().toISOString()}] ${req.method} ${req.url}`);
+  // Converted file names come from users' own file names, so they stay out of the logs
+  const loggedUrl = req.url.replace(/^(\/converted\/|\/api\/delete\/).+/, '$1[file]');
+  console.log(`[${new Date().toISOString()}] ${req.method} ${loggedUrl}`);
   next();
 });
 
@@ -297,6 +291,17 @@ app.get('/health', (req, res) => {
   });
 });
 
+// Each proxy adds one address to X-Forwarded-For, so a normal browser request shows the right number
+let checkedProxyHops = false;
+function checkProxyHops(req, _res, next) {
+  const hops = (req.headers['x-forwarded-for'] || '').split(',').filter((entry) => entry.trim()).length;
+  if (!checkedProxyHops && hops !== trustedProxyHops) {
+    console.warn(`This request passed ${hops} proxies but TRUST_PROXY_HOPS is ${trustedProxyHops}, so rate limits may be shared.`);
+  }
+  checkedProxyHops = true;
+  next();
+}
+
 const convertLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 30,
@@ -304,6 +309,21 @@ const convertLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: 'Too many conversion requests. Please wait a minute and try again.' },
 });
+
+/** Turns requests away before their upload is stored once too many are already in progress. */
+let pendingRequests = 0;
+function limitPendingRequests(req, res, next) {
+  if (pendingRequests >= MAX_PENDING_REQUESTS) {
+    res.setHeader('Retry-After', '30');
+    next(new HttpError(503, 'The converter is busy right now. Please try again in a minute.'));
+    return;
+  }
+  pendingRequests += 1;
+  res.once('close', () => {
+    pendingRequests -= 1;
+  });
+  next();
+}
 
 const fileActionLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -341,189 +361,40 @@ const upload = multer({
   },
 });
 
-async function validatePDF(inputPath) {
-  let raw;
+/** Returns the first page size in points, or throws when the PDF is unreadable. */
+async function inspectPDF(inputPath, displayName) {
   try {
-    raw = await fsPromises.readFile(inputPath);
-  } catch {
-    return { isValid: false, text: '' };
-  }
-
-  let isValid = false;
-  try {
-    await PDFDocument.load(raw, { ignoreEncryption: true });
-    isValid = true;
+    return await runDocumentTask('inspectPdf', { inputPath });
   } catch (err) {
-    console.error(`pdf-lib validation failed: ${err.message}`);
-    return { isValid: false, text: '' };
+    if (err instanceof HttpError) throw err;
+    console.error(`PDF validation failed: ${err.message}`);
+    throw new HttpError(400, `Invalid or corrupted PDF file: ${displayName}.`);
   }
+}
 
+async function extractPDFText(inputPath) {
   // Prefer Poppler pdftotext (handles PDF 1.5-2.0 object streams natively)
   try {
     const { stdout } = await execFilePromise('pdftotext', [inputPath, '-'], {
       timeout: 15000,
       maxBuffer: 25 * 1024 * 1024,
     });
-    return { isValid, text: stdout || '' };
+    return stdout || '';
   } catch {
     // Fall back to pdf-parse if pdftotext is unavailable
   }
 
-  if (pdfParse) {
-    try {
-      const dataBuffer = await readUnpooledPdfUint8Array(inputPath);
-      const data = await pdfParse(Buffer.from(dataBuffer.buffer, dataBuffer.byteOffset, dataBuffer.byteLength));
-      return { isValid, text: data.text || '' };
-    } catch (err) {
-      console.warn(`pdf-parse fallback failed: ${err.message}`);
-    }
-  }
-
-  return { isValid, text: '' };
-}
-
-async function createDocxFromText(text, outputPath) {
-  const paragraphs = String(text || '')
-    .split(/\r?\n+/)
-    .filter((line) => line.trim())
-    .map(
-      (line) =>
-        new Paragraph({
-          children: [new TextRun({ text: line.trim(), size: 24 })],
-          spacing: { after: 120 },
-        })
-    );
-
-  const doc = new Document({
-    sections: [
-      {
-        properties: {},
-        children:
-          paragraphs.length > 0
-            ? paragraphs
-            : [new Paragraph({ children: [new TextRun('(No text content found)')] })],
-      },
-    ],
-  });
-  const buffer = await Packer.toBuffer(doc);
-  await fsPromises.writeFile(outputPath, buffer);
-}
-
-async function createOdtFromText(text, outputPath) {
-  await new Promise((resolve, reject) => {
-    const output = fs.createWriteStream(outputPath);
-    const archive = new ZipArchive({ zlib: { level: 9 } });
-
-    output.on('close', resolve);
-    output.on('error', reject);
-    archive.on('error', reject);
-
-    archive.pipe(output);
-    archive.append('application/vnd.oasis.opendocument.text', { name: 'mimetype', store: true });
-
-    const lines = String(text || '')
-      .split(/\r?\n/)
-      .map((line) => `<text:p>${escapeXmlText(line)}</text:p>`)
-      .join('');
-
-    const contentXml = `<?xml version="1.0" encoding="UTF-8"?>
-<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
-  <office:body>
-    <office:text>${lines}</office:text>
-  </office:body>
-</office:document-content>`;
-
-    const manifestXml = `<?xml version="1.0" encoding="UTF-8"?>
-<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">
-  <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/>
-  <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>
-</manifest:manifest>`;
-
-    archive.append(contentXml, { name: 'content.xml' });
-    archive.append(manifestXml, { name: 'META-INF/manifest.xml' });
-    archive.finalize();
-  });
-}
-
-async function createPdfFromText(text, outputPath) {
-  const pdfDoc = await PDFDocument.create();
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const fontSize = 11;
-  const margin = 48;
-  const lineHeight = 16;
-
-  let page = pdfDoc.addPage([612, 792]);
-  const { width, height } = page.getSize();
-  const maxWidth = width - margin * 2;
-  let y = height - margin;
-
-  const sanitizeForWinAnsi = (line) => line.replace(/[^\x20-\x7E\xA0-\xFF]/g, ' ');
-  const paragraphs = String(text || '').split(/\r?\n/);
-
-  for (const rawParagraph of paragraphs) {
-    const words = sanitizeForWinAnsi(rawParagraph).split(/\s+/).filter(Boolean);
-    if (words.length === 0) {
-      y -= lineHeight;
-      if (y < margin) {
-        page = pdfDoc.addPage([612, 792]);
-        y = height - margin;
-      }
-      continue;
-    }
-
-    let current = '';
-    for (const word of words) {
-      const candidate = current ? `${current} ${word}` : word;
-      if (font.widthOfTextAtSize(candidate, fontSize) <= maxWidth) {
-        current = candidate;
-      } else {
-        if (current) {
-          page.drawText(current, { x: margin, y, size: fontSize, font, color: rgb(0.08, 0.08, 0.08) });
-          y -= lineHeight;
-          if (y < margin) {
-            page = pdfDoc.addPage([612, 792]);
-            y = height - margin;
-          }
-        }
-        current = word;
-      }
-    }
-    if (current) {
-      page.drawText(current, { x: margin, y, size: fontSize, font, color: rgb(0.08, 0.08, 0.08) });
-      y -= lineHeight;
-      if (y < margin) {
-        page = pdfDoc.addPage([612, 792]);
-        y = height - margin;
-      }
-    }
-  }
-
-  const pdfBytes = await pdfDoc.save();
-  await fsPromises.writeFile(outputPath, pdfBytes);
-}
-
-async function writeTextAsFormat(text, outputPath, format) {
-  if (format === 'txt') {
-    await fsPromises.writeFile(outputPath, text, 'utf8');
-  } else if (format === 'docx') {
-    await createDocxFromText(text, outputPath);
-  } else if (format === 'rtf') {
-    const rtf = `{\\rtf1\\ansi\\ansicpg1252\\deff0\\nouicompat{\\fonttbl{\\f0\\fnil\\fcharset0 Calibri;}}\n\\f0\\fs22 ${escapeRtfText(text)}\n}`;
-    await fsPromises.writeFile(outputPath, rtf, 'utf8');
-  } else if (format === 'odt') {
-    await createOdtFromText(text, outputPath);
-  } else if (format === 'pdf') {
-    await createPdfFromText(text, outputPath);
-  } else {
-    throw new HttpError(400, `Unsupported document output format: ${format}.`);
+  try {
+    return await runDocumentTask('parsePdfText', { inputPath });
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    console.warn(`pdf-parse fallback failed: ${err.message}`);
+    return '';
   }
 }
 
 async function compressPDF(inputPath, outputPath, quality = 80, displayName = 'file.pdf') {
-  const { isValid } = await validatePDF(inputPath);
-  if (!isValid) {
-    throw new HttpError(400, `Invalid or corrupted PDF file: ${displayName}.`);
-  }
+  await inspectPDF(inputPath, displayName);
 
   try {
     const pdfSetting = quality >= 80 ? 'prepress' : quality >= 60 ? 'printer' : 'screen';
@@ -543,13 +414,7 @@ async function compressPDF(inputPath, outputPath, quality = 80, displayName = 'f
     console.warn(`Ghostscript unavailable, using pdf-lib fallback: ${gsErr.message}`);
   }
 
-  const inputData = await readUnpooledPdfUint8Array(inputPath);
-  const srcDoc = await PDFDocument.load(inputData);
-  const pdfDoc = await PDFDocument.create();
-  const pages = await pdfDoc.copyPages(srcDoc, srcDoc.getPageIndices());
-  pages.forEach((page) => pdfDoc.addPage(page));
-  const compressedBytes = await pdfDoc.save({ useObjectStreams: true });
-  await fsPromises.writeFile(outputPath, compressedBytes);
+  await runDocumentTask('repackPdf', { inputPath, outputPath });
 }
 
 async function decodeSpecialImageToPng(inputPath, inputExt, displayName) {
@@ -562,10 +427,12 @@ async function decodeSpecialImageToPng(inputPath, inputExt, displayName) {
     }
     try {
       // TGA has no magic signature, so explicitly pass the input demuxer for extensionless Multer temp files
-      const ffArgs =
-        cleanExt === 'tga'
-          ? ['-y', '-loglevel', 'error', '-f', 'image2', '-vcodec', 'targa', '-i', inputPath, tempPng]
-          : ['-y', '-loglevel', 'error', '-i', inputPath, tempPng];
+      const ffArgs = [
+        ...['-y', '-loglevel', 'error', '-max_pixels', String(MAX_IMAGE_PIXELS)],
+        ...ffmpegInputGuards(FFMPEG_IMAGE_INPUTS),
+        ...(cleanExt === 'tga' ? ['-f', 'image2', '-vcodec', 'targa'] : []),
+        ...['-i', inputPath, tempPng],
+      ];
       await execFilePromise(ffmpegPath, ffArgs, {
         timeout: 20000,
       });
@@ -578,10 +445,11 @@ async function decodeSpecialImageToPng(inputPath, inputExt, displayName) {
 
   if (cleanExt === 'wbmp') {
     try {
-      await decodeWbmpToPng(inputPath, tempPng);
+      await runDocumentTask('decodeWbmp', { inputPath, outputPath: tempPng });
       return tempPng;
     } catch (err) {
       await cleanupFiles([tempPng]);
+      if (err instanceof HttpError) throw err;
       throw new HttpError(400, `Unable to decode WBMP "${displayName}": ${err.message}`);
     }
   }
@@ -599,10 +467,11 @@ async function decodeSpecialImageToPng(inputPath, inputExt, displayName) {
       await cleanupFiles([tempPng]);
     }
     try {
-      await decodeEpsToPng(inputPath, tempPng);
+      await runDocumentTask('decodeEps', { inputPath, outputPath: tempPng });
       return tempPng;
     } catch (err) {
       await cleanupFiles([tempPng]);
+      if (err instanceof HttpError) throw err;
       throw new HttpError(400, `Unable to convert EPS "${displayName}": ${err.message}`);
     }
   }
@@ -617,6 +486,7 @@ async function convertImageToPDF(inputPath, outputPath, displayName = 'image') {
   const inputExt = path.extname(displayName).toLowerCase().slice(1);
 
   try {
+    let isJpeg = false;
     if (FFMPEG_DECODE_IMAGE_FORMATS.has(inputExt) || inputExt === 'wbmp' || inputExt === 'eps') {
       tempDecodedPath = await decodeSpecialImageToPng(inputPath, inputExt, displayName);
       if (tempDecodedPath) imagePathForPdf = tempDecodedPath;
@@ -629,26 +499,26 @@ async function convertImageToPDF(inputPath, outputPath, displayName = 'image') {
         throw new HttpError(400, `Invalid or unsupported image file: ${displayName}.`);
       }
 
-      if (!detected || !DIRECT_IMAGE_TO_PDF_FORMATS.includes(detected.ext.toLowerCase())) {
-        tempRasterPath = path.join(uploadsDir, `raster_${crypto.randomUUID()}.png`);
-        await sharp(inputPath).png().toFile(tempRasterPath);
-        imagePathForPdf = tempRasterPath;
-      }
+      isJpeg = detected?.ext === 'jpg';
     }
 
-    await new Promise((resolve, reject) => {
-      const pdfStream = fs.createWriteStream(outputPath);
-      pdfStream.on('finish', resolve);
-      pdfStream.on('error', (err) => reject(new Error(`Failed to write PDF: ${err.message}`)));
-      try {
-        imgToPDF([imagePathForPdf], 'A4').pipe(pdfStream);
-      } catch (err) {
-        reject(err);
+    // pdfkit embeds JPEG data as-is, but parses PNGs itself. It fails badly on corrupt transparent ones
+    // and needs many times the file size in memory, so give it a clean opaque PNG, or a JPEG if that is big.
+    if (!isJpeg) {
+      tempRasterPath = path.join(uploadsDir, `raster_${crypto.randomUUID()}`);
+      const opaque = () =>
+        openImage(imagePathForPdf).flatten({ background: '#ffffff' }).toColourspace('srgb');
+      const { size } = await opaque().png().toFile(tempRasterPath);
+      if (size > MAX_PDF_PNG_BYTES) {
+        const jpeg = await toJpeg(opaque(), { quality: 92, chromaSubsampling: '4:4:4' });
+        await jpeg.toFile(tempRasterPath);
       }
-    });
+      imagePathForPdf = tempRasterPath;
+    }
+
+    await runDocumentTask('imageToPdf', { inputPath: imagePathForPdf, outputPath });
   } catch (err) {
-    if (err instanceof HttpError) throw err;
-    throw new HttpError(400, `Failed to convert "${displayName}" to PDF: ${err.message}`);
+    throw toImageError(err, displayName, MAX_IMAGE_PIXELS, `Failed to convert "${displayName}" to PDF: ${err.message}`);
   } finally {
     await cleanupFiles([tempRasterPath, tempDecodedPath]);
   }
@@ -659,15 +529,24 @@ async function convertImage(inputPath, outputPath, format, displayName) {
   if (SHARP_IMAGE_OUTPUTS.includes(format)) {
     let sourcePath = inputPath;
     let tempDecoded = null;
+    const maxPixels = BUFFERED_IMAGE_OUTPUTS.has(format) ? MAX_BUFFERED_IMAGE_PIXELS : MAX_IMAGE_PIXELS;
     try {
       if (FFMPEG_DECODE_IMAGE_FORMATS.has(inputExt) || inputExt === 'wbmp' || inputExt === 'eps') {
         tempDecoded = await decodeSpecialImageToPng(inputPath, inputExt, displayName);
         if (tempDecoded) sourcePath = tempDecoded;
       }
-      await sharp(sourcePath).toFormat(format).toFile(outputPath);
+      const keepsAnimation = ANIMATED_IMAGE_FORMATS.has(inputExt) && ANIMATED_IMAGE_FORMATS.has(format);
+      const animation = keepsAnimation ? await openAnimation(sourcePath, displayName) : null;
+      const image = animation || openImage(sourcePath, maxPixels);
+      const encoded = format === 'jpg' || format === 'jpeg' ? await toJpeg(image) : image.toFormat(format);
+      await encoded.toFile(outputPath);
     } catch (err) {
-      if (err instanceof HttpError) throw err;
-      throw new HttpError(400, `Unable to convert "${displayName}" to ${format.toUpperCase()}. Ensure the file is a valid image.`);
+      throw toImageError(
+        err,
+        displayName,
+        maxPixels,
+        `Unable to convert "${displayName}" to ${format.toUpperCase()}. Ensure the file is a valid image.`
+      );
     } finally {
       await cleanupFiles([tempDecoded]);
     }
@@ -679,23 +558,25 @@ async function convertImage(inputPath, outputPath, format, displayName) {
 }
 
 async function convertPdfToImage(inputPath, outputPath, format, displayName) {
-  const { isValid } = await validatePDF(inputPath);
-  if (!isValid) {
-    throw new HttpError(400, `Invalid or corrupted PDF file: ${displayName}.`);
-  }
+  const pageSize = await inspectPDF(inputPath, displayName);
+
+  // A tiny PDF can declare an enormous page, so cap the rendered size (square root of the pixel limit)
+  const maxSide = Math.floor(Math.sqrt(format === 'gif' ? MAX_BUFFERED_IMAGE_PIXELS : MAX_IMAGE_PIXELS));
+  const renderedSide = (Math.max(pageSize.width, pageSize.height) / 72) * PDF_RENDER_DPI;
+  const sizeArgs = renderedSide > maxSide ? ['-scale-to', String(maxSide)] : ['-r', String(PDF_RENDER_DPI)];
 
   const tempBase = path.join(convertedDir, `poppler_${crypto.randomUUID()}`);
   try {
     if (format === 'gif') {
       const tempPngPath = `${tempBase}.png`;
-      await execFilePromise('pdftoppm', ['-png', '-singlefile', inputPath, tempBase]);
+      await execFilePromise('pdftoppm', ['-png', '-singlefile', ...sizeArgs, inputPath, tempBase], { timeout: 60000 });
       await sharp(tempPngPath).gif().toFile(outputPath);
       await cleanupFiles([tempPngPath]);
       return;
     }
 
     const formatOption = format === 'jpg' ? '-jpeg' : `-${format}`;
-    await execFilePromise('pdftoppm', [formatOption, '-singlefile', inputPath, tempBase]);
+    await execFilePromise('pdftoppm', [formatOption, '-singlefile', ...sizeArgs, inputPath, tempBase], { timeout: 60000 });
     const generatedExt = format === 'jpg' ? 'jpg' : format;
     const generatedPath = `${tempBase}.${generatedExt}`;
     await fsPromises.rename(generatedPath, outputPath);
@@ -705,6 +586,7 @@ async function convertPdfToImage(inputPath, outputPath, format, displayName) {
     await cleanupFiles([`${tempBase}.png`, `${tempBase}.jpg`, `${tempBase}.jpeg`]);
   }
 
+  throwIfJobStopped();
   try {
     const tempFilename = `pdf2pic_${crypto.randomUUID()}`;
     const converter = fromPath(inputPath, {
@@ -742,14 +624,12 @@ async function convertPdf(inputPath, outputPath, format, displayName) {
     return;
   }
 
-  const { isValid, text } = await validatePDF(inputPath);
-  if (!isValid) {
-    throw new HttpError(400, `Invalid or corrupted PDF file: ${displayName}.`);
-  }
+  await inspectPDF(inputPath, displayName);
+  const text = await extractPDFText(inputPath);
   if (!text.trim()) {
     throw new HttpError(400, `No extractable text found in "${displayName}". Scanned/image-only PDFs can be converted to PNG/JPG/GIF.`);
   }
-  await writeTextAsFormat(text, outputPath, format);
+  await runDocumentTask('writeText', { text, outputPath, format });
 }
 
 async function convertDocument(inputPath, outputPath, format, displayName) {
@@ -773,11 +653,10 @@ async function convertDocument(inputPath, outputPath, format, displayName) {
   }
 
   if (inputExt === 'txt') {
-    const content = await fsPromises.readFile(inputPath, 'utf8');
-    if (!content.trim()) {
+    const hasText = await runDocumentTask('convertToText', { inputPath, ext: inputExt, outputPath, format });
+    if (!hasText) {
       throw new HttpError(400, `"${displayName}" is empty.`);
     }
-    await writeTextAsFormat(content, outputPath, format);
     return;
   }
 
@@ -807,11 +686,10 @@ async function convertDocument(inputPath, outputPath, format, displayName) {
 
   // Pure-JS text extraction fallback (supports TXT, DOCX, DOC, RTF, ODT, HTML, PPTX, PPT, XLSX, EPUB, FB2)
   try {
-    const extracted = await extractTextFromDocument(inputPath, inputExt);
-    if (!extracted || !extracted.trim()) {
+    const hasText = await runDocumentTask('convertToText', { inputPath, ext: inputExt, outputPath, format });
+    if (!hasText) {
       throw new HttpError(400, `No readable text found in "${displayName}".`);
     }
-    await writeTextAsFormat(extracted, outputPath, format);
     return;
   } catch (err) {
     if (err instanceof HttpError) throw err;
@@ -819,24 +697,87 @@ async function convertDocument(inputPath, outputPath, format, displayName) {
   }
 }
 
+/** Reads the container and codecs. Fields are undefined when FFmpeg does not report them. */
+async function probeMedia(inputPath) {
+  let report = '';
+  try {
+    // FFmpeg always exits with an error here because no output file is given
+    await execFilePromise(ffmpegPath, ['-hide_banner', ...ffmpegInputGuards(FFMPEG_MEDIA_INPUTS), '-i', inputPath], {
+      timeout: 20000,
+    });
+  } catch (err) {
+    report = err.stderr || '';
+  }
+  throwIfJobStopped();
+  const video = report.match(/^\s*Stream #0:\d+.*?: Video: (\w+).*$/m);
+  return {
+    container: report.match(/^Input #0, ([\w,]+), from/m)?.[1],
+    videoCodec: video?.[1],
+    hasCoverArt: Boolean(video?.[0].includes('(attached pic)')),
+    audioCodec: report.match(/^\s*Stream #0:\d+.*?: Audio: (\w+)/m)?.[1],
+  };
+}
+
+function canCopyVideo({ container = '', videoCodec }, format) {
+  return COPYABLE_CONTAINERS.has(format) && /mp4|matroska/.test(container) && ['h264', 'hevc'].includes(videoCodec);
+}
+
+function getCopyOptions({ videoCodec, audioCodec }, format) {
+  // Apple players only recognise HEVC under this tag
+  const tag = videoCodec === 'hevc' && format !== 'mkv' ? ['-tag:v', 'hvc1'] : [];
+  return ['-c:v', 'copy', ...tag, '-c:a', audioCodec === 'aac' ? 'copy' : 'aac'];
+}
+
+function getEncodeOptions({ hasCoverArt }, format) {
+  if (AUDIO_ONLY_OUTPUTS.has(format)) return hasCoverArt && COVER_ART_OUTPUTS.has(format) ? [] : ['-vn'];
+  if (COPYABLE_CONTAINERS.has(format)) return [...H264_OPTIONS, '-c:a', 'aac', '-vf', LIMIT_TO_1080P];
+  if (format === 'webm') return [...VP8_OPTIONS, '-vf', LIMIT_TO_1080P];
+  // FLV only supports 11025, 22050, or 44100 Hz audio (fixes 8 kHz 3GP/AMR inputs)
+  if (format === 'flv') return ['-ar', '44100'];
+  return [];
+}
+
+async function runFfmpeg(inputPath, outputPath, format, outputOptions) {
+  const signal = currentJobSignal();
+  const command = ffmpeg(inputPath)
+    .inputOptions([...ffmpegInputGuards(FFMPEG_MEDIA_INPUTS), '-threads', FFMPEG_THREADS])
+    .outputOptions([...outputOptions, '-threads', FFMPEG_THREADS])
+    .toFormat(MEDIA_MUXERS[format] || format);
+  if (format === 'mp4' || format === 'mov') {
+    // Lets the video start playing before it has fully loaded
+    command.outputOptions(['-movflags', '+faststart']);
+  }
+
+  const kill = () => command.kill('SIGKILL');
+  try {
+    await new Promise((resolve, reject) => {
+      command
+        .on('start', () => {
+          // The process starts a moment after save(), so an earlier abort is handled here
+          if (signal.aborted) kill();
+          else signal.addEventListener('abort', kill, { once: true });
+        })
+        .on('end', () => resolve())
+        .on('error', (err) => reject(new HttpError(400, `Media conversion failed: ${err.message}`)))
+        .save(outputPath);
+    });
+  } finally {
+    signal.removeEventListener('abort', kill);
+  }
+}
+
 async function convertMedia(inputPath, outputPath, format) {
-  let command;
-  const job = new Promise((resolve, reject) => {
-    command = ffmpeg(inputPath).toFormat(format);
-    if (format === 'flv') {
-      // FLV only supports 11025, 22050, or 44100 Hz audio (fixes 8 kHz 3GP/AMR inputs)
-      command = command.audioFrequency(44100);
+  const media = await probeMedia(inputPath);
+  if (canCopyVideo(media, format)) {
+    try {
+      await runFfmpeg(inputPath, outputPath, format, getCopyOptions(media, format));
+      return;
+    } catch (err) {
+      throwIfJobStopped();
+      console.warn(`Copying video failed, re-encoding instead: ${err.message}`);
     }
-    command
-      .on('end', () => resolve())
-      .on('error', (err) => reject(new HttpError(400, `Media conversion failed: ${err.message}`)))
-      .save(outputPath);
-  });
-  return withTimeout(job, conversionTimeout, () => {
-    if (command && typeof command.kill === 'function') {
-      command.kill('SIGKILL');
-    }
-  });
+  }
+  await runFfmpeg(inputPath, outputPath, format, getEncodeOptions(media, format));
 }
 
 async function convertArchive(inputPath, outputPath, format, displayName) {
@@ -857,32 +798,18 @@ async function convertArchive(inputPath, outputPath, format, displayName) {
   if (format === '7z') {
     return new Promise((resolve, reject) => {
       const stream = sevenZip.add(outputPath, inputPath, { $bin: sevenBin.path7za, $raw: ['-t7z'] });
-      stream.on('end', resolve);
+      const signal = currentJobSignal();
+      const kill = () => stream._childProcess?.kill('SIGKILL');
+      signal.addEventListener('abort', kill, { once: true });
+      stream.on('end', () => {
+        signal.removeEventListener('abort', kill);
+        resolve();
+      });
       stream.on('error', (err) => reject(new Error(`Archive conversion failed: ${err.message}`)));
     });
   }
 
   throw new HttpError(400, `Unsupported archive format: ${format}.`);
-}
-
-function minifySvgContent(svgText) {
-  try {
-    const result = optimizeSvg(svgText, {
-      multipass: true,
-      plugins: ['preset-default', 'removeScriptElement'],
-    });
-    if (result && typeof result.data === 'string' && result.data.trim()) {
-      return result.data;
-    }
-  } catch (err) {
-    console.warn(`SVGO optimization fallback: ${err.message}`);
-  }
-  const minified = svgText
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/>\s+</g, '><')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-  return minified.length < svgText.length ? minified : svgText;
 }
 
 async function verifyNoDisguisedExecutable(inputPath, ext) {
@@ -911,26 +838,34 @@ async function convertCompressor(inputPath, outputPath, format, quality = 80, di
   }
 
   if (normalized === 'svg') {
-    const raw = await fsPromises.readFile(inputPath, 'utf8');
-    if (!/<svg[\s>]/i.test(raw)) {
+    const isSvg = await runDocumentTask('minifySvg', { inputPath, outputPath });
+    if (!isSvg) {
       throw new HttpError(400, `Invalid SVG file: ${displayName}.`);
     }
-    const output = minifySvgContent(raw);
-    await fsPromises.writeFile(outputPath, output, 'utf8');
     return;
   }
 
+  // Palette encoding (GIF and quality-reduced PNG) needs the whole image in memory
+  const isJpeg = normalized === 'jpg' || normalized === 'jpeg';
+  const maxPixels = isJpeg ? MAX_IMAGE_PIXELS : MAX_BUFFERED_IMAGE_PIXELS;
+
   try {
-    const image = sharp(inputPath);
-    if (normalized === 'jpg' || normalized === 'jpeg') {
-      await image.jpeg({ quality: clampedQuality }).toFile(outputPath);
+    const animation = normalized === 'gif' ? await openAnimation(inputPath, displayName) : null;
+    const image = animation || openImage(inputPath, maxPixels);
+    if (isJpeg) {
+      await (await toJpeg(image, { quality: clampedQuality })).toFile(outputPath);
     } else if (normalized === 'png') {
       await image.png({ quality: clampedQuality, compressionLevel: 9 }).toFile(outputPath);
     } else if (normalized === 'gif') {
       await image.gif({ colours: clampedQuality >= 80 ? 256 : clampedQuality >= 60 ? 128 : 64 }).toFile(outputPath);
     }
-  } catch {
-    throw new HttpError(400, `Failed to compress "${displayName}". Ensure it is a valid ${normalized.toUpperCase()} file.`);
+  } catch (err) {
+    throw toImageError(
+      err,
+      displayName,
+      maxPixels,
+      `Failed to compress "${displayName}". Ensure it is a valid ${normalized.toUpperCase()} file.`
+    );
   }
 }
 
@@ -947,7 +882,7 @@ async function cleanupFiles(filePaths) {
   }
 }
 
-app.post('/api/convert', convertLimiter, upload.array('files', 5), async (req, res, next) => {
+app.post('/api/convert', checkProxyHops, convertLimiter, limitPendingRequests, upload.array('files', 5), async (req, res, next) => {
   const files = req.files || [];
   const uploadedPaths = [
     ...new Set([
@@ -956,6 +891,10 @@ app.post('/api/convert', convertLimiter, upload.array('files', 5), async (req, r
     ]),
   ].filter((p) => isPathInsideDir(p, uploadsDir));
   const createdOutputs = [];
+  const client = new AbortController();
+  res.once('close', () => {
+    if (!res.writableFinished) client.abort();
+  });
 
   try {
     await ensureDirectories();
@@ -1015,8 +954,8 @@ app.post('/api/convert', convertLimiter, upload.array('files', 5), async (req, r
       const displayOutputName = `${safeDisplayBase}.${outputExt}`;
 
       try {
-        await withTimeout(
-          (async () => {
+        await runConversion(
+          async () => {
             switch (conversionType) {
               case 'image':
                 await convertImage(inputPath, outputPath, outputExt, file.originalname);
@@ -1045,8 +984,8 @@ app.post('/api/convert', convertLimiter, upload.array('files', 5), async (req, r
               default:
                 throw new HttpError(400, `Unsupported conversion type: ${conversionType}.`);
             }
-          })(),
-          conversionTimeout
+          },
+          { clientSignal: client.signal, timeoutMs: conversionTimeout }
         );
       } catch (err) {
         await cleanupFiles([outputPath]);

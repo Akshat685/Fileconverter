@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "node test_all_endpoints.js",
+    "test": "node test_all_endpoints.js && node test_hostile_files.js && node test_output_content.js && node test_job_limits.js",
     "start": "node server.js",
     "dev": "nodemon server.js"
   },

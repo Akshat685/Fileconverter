@@ -32,7 +32,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     converterSlug: "audio",
     body: [
       "Choosing the right audio container depends on whether you are editing, archiving, or streaming. Lossless formats such as WAV and FLAC preserve every sample from the source recording, while OGG and OPUS deliver compact files suited for web playback and messaging.",
-      "Inside Convertio.info, audio files pass through an FFmpeg pipeline supporting FLAC, OGG, OPUS, and WAV outputs. Upload up to 5 tracks at a time (100 MB maximum each) and pick the target format directly from the queue.",
+      "Inside Convertio.info, audio files pass through an FFmpeg pipeline with MP3, WAV, FLAC, AAC, OGG, OPUS, AIFF, and WMA outputs. Upload up to 5 tracks at a time (100 MB maximum each) and pick the target format directly from the queue.",
     ],
     tips: [
       "Use FLAC instead of WAV when you want lossless archival quality in roughly half the storage.",
@@ -50,7 +50,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     converterSlug: "video",
     body: [
       "Video files combine a container format (such as MP4, MKV, AVI, or WEBM) with audio and video codecs inside. When a clip fails to open in an editor or player, converting the container resolves compatibility issues immediately.",
-      "Our video converter supports common source formats including MP4, AVI, MOV, WEBM, MKV, FLV, WMV, 3GP, MPG, and OGV, producing AVI or FLV output directly through FFmpeg.",
+      "Our video converter supports common source formats including MP4, AVI, MOV, WEBM, MKV, FLV, WMV, 3GP, MPG, and OGV, producing MP4, MOV, WEBM, MKV, AVI, or FLV output through FFmpeg. Videos above 1080p may be scaled down.",
     ],
     tips: [
       "Large high-bitrate clips take longer to process; allow extra time when batch-converting multiple videos.",
@@ -84,7 +84,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     converterSlug: "document",
     body: [
       "PDF excels at locking layout across screens and printers, but editing paragraphs or copying structured sections back into a report works best in DOCX, ODT, RTF, or plain TXT.",
-      "Upload your PDF, open the format picker, and choose Document to pick DOCX, TXT, RTF, or ODT. You can also switch to PDF to Image to export pages as JPG, PNG, or GIF.",
+      "Upload your PDF, open the format picker, and choose Document to pick DOCX, TXT, RTF, or ODT. You can also switch to PDF to Image to export the first page as JPG, PNG, or GIF. Converted documents keep the text, not the original layout.",
     ],
     tips: [
       "Choose TXT when you only need clean unformatted copy without styles.",
@@ -101,7 +101,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     converterSlug: "ebook",
     body: [
       "Reflowable formats like EPUB and AZW3 adapt text size and line spacing smoothly to any screen, whereas PDF preserves exact margins, footnotes, and multi-column magazine spreads.",
-      "Note: Hosted ebook conversion depends on desktop Calibre and is currently disabled in this server environment. We keep this reference guide available so you can understand which format suits your reader.",
+      "Our ebook converter turns the text of EPUB and FB2 files into PDF, DOCX, TXT, RTF, or ODT. Covers, images, and styling are not carried over. MOBI, AZW3, and other Kindle formats need a desktop tool such as Calibre.",
     ],
     tips: [
       "Use EPUB as the open standard for cross-device reading.",
@@ -114,7 +114,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     type: "archive",
     categoryLabel: "Archives",
     readTime: "2 min read",
-    description: "Package, convert, and re-compress files cleanly between ZIP and 7Z archives.",
+    description: "When to choose ZIP or 7Z, and how to pack files into either one.",
     converterSlug: "archive",
     body: [
       "ZIP opens natively on Windows, macOS, and Linux without extra software, making it the safest default when emailing bundles to clients. 7Z achieves higher compression ratios when storage space or transfer size matters most.",
@@ -135,7 +135,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     converterSlug: "webservice",
     body: [
       "Installing separate desktop utilities for FFmpeg, Sharp, Ghostscript, and archive packing adds maintenance overhead. A unified web pipeline handles format detection, server-side processing, and immediate cleanup behind a single clean interface.",
-      "Uploaded files are processed solely for conversion and removed automatically after download, so sensitive work stays lightweight and ephemeral.",
+      "Uploaded files are used only for conversion. Server copies are deleted once your results reach your browser, or within about 20 minutes if something interrupts that.",
     ],
     tips: [
       "Connect Google Drive or Dropbox when your source files already live in the cloud.",

@@ -5,19 +5,19 @@ const SECTIONS = [
     id: "information",
     number: "01",
     title: "Information We Collect",
-    body: "We only collect data necessary for file conversions, and we do not store your files after the conversion is complete.",
+    body: "We only receive the files you send for conversion. Common image conversions run in your browser, so those files are never uploaded. Other files are deleted from our server once your results reach your browser, or within about 20 minutes if something interrupts that.",
   },
   {
     id: "google-data",
     number: "02",
     title: "Google User Data",
-    body: "If you connect Google Drive, we only request access to the files you choose. We do not access, store, or share your Google account info. All access tokens are short-lived and used only for file retrieval.",
+    body: "If you connect Google Drive, Google asks you to give this site permission to view your Drive files. We only download the files you pick. The access token stays in your browser, is short-lived, and is never sent to our server. We do not store or share your Google account information.",
   },
   {
     id: "cookies",
     number: "03",
-    title: "Cookies",
-    body: "We may use cookies for functionality and analytics. You can manage cookie preferences in your browser settings.",
+    title: "Cookies and Local Storage",
+    body: "We do not use cookies or analytics. Your light or dark theme choice is saved in your browser. If you import from Google Drive or Dropbox, those services may set their own cookies.",
   },
   {
     id: "contact",
@@ -67,7 +67,7 @@ export default function PrivacyPolicy() {
                 ))}
               </ul>
               <p className="mt-4 border-t border-line px-2 pt-3 font-mono text-[11px] text-ink-muted">
-                Last updated: December 22, 2026
+                Last updated: December 31, 2026
               </p>
             </nav>
           </aside>
