@@ -114,11 +114,11 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     type: "archive",
     categoryLabel: "Archives",
     readTime: "2 min read",
-    description: "When to choose ZIP or 7Z, and how to pack files into either one.",
+    description: "When to choose ZIP or 7Z, and how to convert between them.",
     converterSlug: "archive",
     body: [
       "ZIP opens natively on Windows, macOS, and Linux without extra software, making it the safest default when emailing bundles to clients. 7Z achieves higher compression ratios when storage space or transfer size matters most.",
-      "Our archive pipeline uses Archiver for level-9 ZIP compression and 7zip-bin for 7Z output directly on the server.",
+      "The converter unpacks your archive on the server and packs the same files and folders into the new format. Archives can hold up to 10,000 files and 500 MB when unpacked. Password-protected archives are not supported.",
     ],
     tips: [
       "Send ZIP when compatibility matters more than shaving off the final few percent.",

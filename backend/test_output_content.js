@@ -4,6 +4,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { path7za } = require('7zip-bin');
 const ffmpegPath = require('ffmpeg-static');
 const sharp = require('sharp');
 const { zipSync, unzipSync, strToU8 } = require('fflate');
@@ -208,6 +209,30 @@ runSuite('OUTPUT CONTENT', { port: 5057, env: { TRUST_PROXY_HOPS: '1' } }, async
     const response = await convert('chinese.txt', '你好，世界。这是一个测试。', 'document', 'pdf');
     assert.equal(response.status, 400);
     assert.match((await response.json()).error, /does not support the language/);
+  });
+
+  await check('ZIP -> 7Z -> ZIP keeps every file, folder and name', async () => {
+    const source = {
+      'readme.txt': strToU8('hello'),
+      '-dash.txt': strToU8('dash'),
+      '@list.txt': strToU8('list'),
+      '.hidden': strToU8('hidden'),
+      'photos/2026/नमस्ते é.txt': strToU8('unicode name'),
+      'photos/empty.txt': new Uint8Array(0),
+      'inner.zip': zipSync({ 'a.txt': strToU8('nested') }),
+      'random.bin': new Uint8Array(require('node:crypto').randomBytes(200_000)),
+    };
+    const sevenZ = await convertToBuffer('files.zip', zipSync({ ...source, 'empty folder/': new Uint8Array(0) }), 'archive', '7z');
+    const file = path.join(mediaDir, 'files.7z');
+    fs.writeFileSync(file, sevenZ);
+    const listing = execFileSync(path7za, ['l', '-slt', '-ba', '-sccUTF-8', file], { encoding: 'utf8' });
+    assert.match(listing, /Path = readme\.txt/);
+
+    const result = unzipSync(await convertToBuffer('files.7z', sevenZ, 'archive', 'zip'));
+    const names = Object.keys(result).filter((name) => !name.endsWith('/'));
+    assert.deepEqual(names.sort(), Object.keys(source).sort());
+    for (const name of names) assert.ok(Buffer.from(result[name]).equals(Buffer.from(source[name])), name);
+    assert.ok('empty folder/' in result, 'Empty folder was lost');
   });
 
   await check('FB2 -> TXT leaves out embedded cover data', async () => {

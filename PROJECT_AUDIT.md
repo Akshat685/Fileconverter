@@ -32,6 +32,7 @@ Later the same day, these were fixed too:
 | P1-12 Dead-end links | All related links now lead to a conversion that is offered, checked by a browser test. Added MP3, AAC, AIFF, WMA, MP4, MOV, WEBM and MKV |
 | P1-3 Hindi text blank in PDF | Hindi, Greek, Cyrillic, curly quotes and currency signs are drawn with Noto Sans, and can be copied and searched. Languages the font lacks, such as Chinese, get a clear error |
 | P1-9 Only the first PDF page | Every page is exported, up to 50. Several pages arrive as one ZIP |
+| P1-7 ZIP and 7Z | Archives are unpacked and packed again, keeping names and folders. Limits: 10,000 entries, 500 MB unpacked. Password-protected archives and archives with links are refused |
 | P1-15 PDF to image on Render | Not a problem: PDF to PNG worked on the live server on 2026-12-31 |
 | P2-1 Formats that always fail | AAC, WMA, MKV, WMV and MPG use the right FFmpeg names. WMV, MPG, 3GP and 3G2 outputs were not retested and are not offered |
 | P2-8 File names in logs | Converted file names are no longer logged |

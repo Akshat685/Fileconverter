@@ -165,7 +165,7 @@ export const CONVERTER_CATEGORIES: ConverterCategoryMeta[] = [
     slug: "archive",
     label: "Archive Converter",
     shortLabel: "Archives",
-    description: "Pack a ZIP or 7Z file into the other format. The original archive is stored inside, not unpacked.",
+    description: "Convert between ZIP and 7Z. Files are unpacked and packed again, so folders and names stay the same.",
     extensions: ["ZIP", "7Z"],
     popularPairs: [
       { from: "7Z", to: "ZIP", slug: "7z-to-zip" },

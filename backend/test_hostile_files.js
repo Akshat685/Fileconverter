@@ -3,10 +3,12 @@
  * Uses its own server so it does not share a rate-limit window with test_all_endpoints.js.
  */
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { path7za } = require('7zip-bin');
 const sharp = require('sharp');
 const { zipSync, strToU8 } = require('fflate');
 const { runSuite } = require('./test_helpers');
@@ -66,7 +68,7 @@ function createDocx(documentXml) {
 // Small heap, similar to a 512 MB host, so memory bombs fail here rather than in production
 const options = { port: 5056, nodeArgs: ['--max-old-space-size=400'] };
 
-runSuite('HOSTILE FILE', options, async (server) => {
+runSuite('HOSTILE FILE', { ...options, env: { ...options.env, TRUST_PROXY_HOPS: '1' } }, async (server) => {
   const { api, convert, check } = server;
   const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'fc-hostile-'));
 
@@ -174,6 +176,45 @@ runSuite('HOSTILE FILE', options, async (server) => {
       } finally {
         trap.close();
       }
+    });
+
+    await check('Hostile archives are refused, clean up, and cannot reach server files', async () => {
+      const text = strToU8('x');
+      const make7z = (name, args) => {
+        fs.writeFileSync(path.join(tempDir, 'secret.txt'), 'secret');
+        execFileSync(path7za, ['a', '-bso0', '-bsp0', ...args, name, 'secret.txt'], { cwd: tempDir });
+        return fs.readFileSync(path.join(tempDir, name));
+      };
+      const zeros = new Uint8Array(60 * 1024 * 1024);
+      const bomb = zipSync(Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`${i}.bin`, zeros])));
+      // Claims to hold 10 bytes instead of 60 MB
+      const liar = Buffer.from(zipSync({ 'a.bin': zeros }));
+      liar.writeUInt32LE(10, liar.indexOf('PK\x01\x02', 0, 'latin1') + 24);
+      liar.writeUInt32LE(10, 22);
+
+      const cases = [
+        ['link.zip', zipSync({ passwd: [strToU8('/etc/passwd'), { os: 3, attrs: 0o120777 << 16 }] }), 400, /links/],
+        ['bomb.zip', bomb, 413, /500 MB/],
+        ['liar.zip', liar, 400, /damaged/],
+        ['many.zip', zipSync(Object.fromEntries(Array.from({ length: 10_001 }, (_, i) => [`${i}`, text]))), 413, /10,000/],
+        ['locked.zip', make7z('locked.zip', ['-tzip', '-pabc']), 400, /password/],
+        ['locked.7z', make7z('locked.7z', ['-pabc', '-mhe=on']), 400, /password/],
+        ['empty.zip', zipSync({}), 400, /no files/],
+        ['cut.7z', make7z('cut.7z', []).subarray(0, 60), 400, /damaged/],
+        ['fake.zip', Buffer.from('not an archive'), 400, /not a valid/],
+      ];
+      for (const [name, data, status, message] of cases) {
+        const r = await convert(name, data, 'archive', name.endsWith('.zip') ? '7z' : 'zip');
+        const body = await r.text();
+        assert.equal(r.status, status, `${name}: ${body}`);
+        assert.match(body, message, name);
+      }
+
+      // Entries that try to leave the folder end up inside it
+      const escape = await convert('escape.zip', zipSync({ '../../escaped.txt': text }), 'archive', '7z');
+      assert.equal(escape.status, 200, await escape.clone().text());
+      assert.ok(!fs.existsSync(path.join(__dirname, 'escaped.txt')) && !fs.existsSync(path.join(__dirname, '..', 'escaped.txt')));
+      assert.deepEqual(fs.readdirSync(path.join(__dirname, 'uploads')).filter((name) => name.startsWith('archive_')), []);
     });
 
     await check('WAV -> FLAC and BMP/TGA -> PNG still work with input restrictions', async () => {

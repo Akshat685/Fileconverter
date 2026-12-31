@@ -14,10 +14,10 @@ const ffmpeg = require('fluent-ffmpeg');
 const ffmpegPath = require('ffmpeg-static');
 const sharp = require('sharp');
 const { fromPath } = require('pdf2pic');
-const sevenZip = require('node-7z');
 const sevenBin = require('7zip-bin');
 const { ZipArchive } = require('archiver');
 const rateLimit = require('express-rate-limit');
+const { convertArchive } = require('./archives');
 const { HttpError } = require('./httpError');
 const { runDocumentTask } = require('./documentWorker');
 const { currentJobSignal, runConversion, throwIfJobStopped } = require('./jobs');
@@ -214,7 +214,7 @@ async function checkDependencies() {
     }
   }
 
-  for (const mod of ['file-type', 'image-to-pdf', 'fluent-ffmpeg', 'sharp', 'pdf2pic', 'node-7z', 'pdf-lib', 'docx']) {
+  for (const mod of ['file-type', 'image-to-pdf', 'fluent-ffmpeg', 'sharp', 'pdf2pic', 'pdf-lib', 'docx']) {
     try {
       require(mod);
       results[mod] = true;
@@ -817,29 +817,6 @@ async function convertMedia(inputPath, outputPath, format) {
   await runFfmpeg(inputPath, outputPath, format, getEncodeOptions(media, format));
 }
 
-async function convertArchive(inputPath, outputPath, format, displayName) {
-  if (format === 'zip') {
-    await writeZip(outputPath, [{ filePath: inputPath, name: path.basename(displayName || 'file') }], 9);
-    return;
-  }
-
-  if (format === '7z') {
-    return new Promise((resolve, reject) => {
-      const stream = sevenZip.add(outputPath, inputPath, { $bin: sevenBin.path7za, $raw: ['-t7z'] });
-      const signal = currentJobSignal();
-      const kill = () => stream._childProcess?.kill('SIGKILL');
-      signal.addEventListener('abort', kill, { once: true });
-      stream.on('end', () => {
-        signal.removeEventListener('abort', kill);
-        resolve();
-      });
-      stream.on('error', (err) => reject(new Error(`Archive conversion failed: ${err.message}`)));
-    });
-  }
-
-  throw new HttpError(400, `Unsupported archive format: ${format}.`);
-}
-
 async function verifyNoDisguisedExecutable(inputPath, ext) {
   const checked = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'tiff', 'avif', 'pdf', 'zip', '7z']);
   if (!checked.has(ext)) return;
@@ -1008,7 +985,7 @@ app.post('/api/convert', checkProxyHops, convertLimiter, limitPendingRequests, u
                 await convertDocument(inputPath, outputPath, outputExt, file.originalname);
                 break;
               case 'archive':
-                await convertArchive(inputPath, outputPath, outputExt, file.originalname);
+                await convertArchive(inputPath, outputPath, outputExt, file.originalname, uploadsDir);
                 break;
               default:
                 throw new HttpError(400, `Unsupported conversion type: ${conversionType}.`);
@@ -1094,9 +1071,10 @@ setInterval(async () => {
       for (const file of files) {
         const filePath = path.join(dir, file);
         const stats = await fsPromises.stat(filePath).catch(() => null);
-        if (stats && stats.isFile() && now - stats.mtimeMs > CONVERTED_FILE_TTL_MS) {
-          await cleanupFiles([filePath]);
-        }
+        if (!stats || now - stats.mtimeMs <= CONVERTED_FILE_TTL_MS) continue;
+        if (stats.isFile()) await cleanupFiles([filePath]);
+        // Temporary folders are only left behind when the server stops in the middle of a conversion
+        else await fsPromises.rm(filePath, { recursive: true, force: true });
       }
     }
   } catch (err) {
