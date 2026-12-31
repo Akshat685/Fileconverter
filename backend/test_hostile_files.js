@@ -185,17 +185,19 @@ runSuite('HOSTILE FILE', { ...options, env: { ...options.env, TRUST_PROXY_HOPS: 
         execFileSync(path7za, ['a', '-bso0', '-bsp0', ...args, name, 'secret.txt'], { cwd: tempDir });
         return fs.readFileSync(path.join(tempDir, name));
       };
-      const zeros = new Uint8Array(60 * 1024 * 1024);
-      const bomb = zipSync(Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`${i}.bin`, zeros])));
-      // Claims to hold 10 bytes instead of 60 MB
-      const liar = Buffer.from(zipSync({ 'a.bin': zeros }));
-      liar.writeUInt32LE(10, liar.indexOf('PK\x01\x02', 0, 'latin1') + 24);
-      liar.writeUInt32LE(10, 22);
+      // Kept small: if building these blocks this process for 5 s, the server closes the idle connection
+      const zeros = zipSync({ 'a.bin': new Uint8Array(5 * 1024 * 1024) });
+      const claimSize = (bytes) => {
+        const zip = Buffer.from(zeros);
+        zip.writeUInt32LE(bytes, 22);
+        zip.writeUInt32LE(bytes, zip.indexOf('PK\x01\x02', 0, 'latin1') + 24);
+        return zip;
+      };
 
       const cases = [
         ['link.zip', zipSync({ passwd: [strToU8('/etc/passwd'), { os: 3, attrs: 0o120777 << 16 }] }), 400, /links/],
-        ['bomb.zip', bomb, 413, /500 MB/],
-        ['liar.zip', liar, 400, /damaged/],
+        ['bomb.zip', claimSize(600 * 1024 * 1024), 413, /500 MB/],
+        ['liar.zip', claimSize(10), 400, /damaged/],
         ['many.zip', zipSync(Object.fromEntries(Array.from({ length: 10_001 }, (_, i) => [`${i}`, text]))), 413, /10,000/],
         ['locked.zip', make7z('locked.zip', ['-tzip', '-pabc']), 400, /password/],
         ['locked.7z', make7z('locked.7z', ['-pabc', '-mhe=on']), 400, /password/],

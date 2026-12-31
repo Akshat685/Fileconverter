@@ -90,7 +90,7 @@ function checkListing(listing, displayName) {
 
 /** Makes everything readable, and confirms that only ordinary files and folders were unpacked. */
 async function checkUnpacked(dir, displayName) {
-  await fs.chmod(dir, 0o700);
+  await fs.chmod(dir, (await fs.stat(dir)).mode | 0o700);
   for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
     const entryPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
