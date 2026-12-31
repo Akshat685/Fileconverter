@@ -84,7 +84,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     converterSlug: "document",
     body: [
       "PDF excels at locking layout across screens and printers, but editing paragraphs or copying structured sections back into a report works best in DOCX, ODT, RTF, or plain TXT.",
-      "Upload your PDF, open the format picker, and choose Document to pick DOCX, TXT, RTF, or ODT. You can also switch to PDF to Image to export the first page as JPG, PNG, or GIF. Converted documents keep the text, not the original layout.",
+      "Upload your PDF, open the format picker, and choose Document to pick DOCX, TXT, RTF, or ODT. You can also switch to PDF to Image to export every page as JPG, PNG, or GIF, for PDFs of up to 50 pages. Several pages arrive together in one ZIP. Converted documents keep the text, not the original layout.",
     ],
     tips: [
       "Choose TXT when you only need clean unformatted copy without styles.",

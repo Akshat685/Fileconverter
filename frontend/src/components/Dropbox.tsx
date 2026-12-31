@@ -19,7 +19,7 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
-import { zipSync } from "fflate";
+import { unzipSync, zipSync } from "fflate";
 import {
   ACCEPTED_EXTENSIONS,
   COMPRESSIBLE_FORMATS,
@@ -763,7 +763,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
         xhrRef.current = null;
         setUploadProgress(100);
 
-        const data = JSON.parse(responseText) as { files: Array<{ name: string; path: string }> };
+        const data = JSON.parse(responseText) as { files: Array<{ name: string; path: string; pages?: number }> };
 
         await Promise.all(
           data.files.map(async (file, index) => {
@@ -790,6 +790,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                 loading: false,
                 converting: false,
                 viaClient: false,
+                pages: file.pages,
               });
             } catch {
               errors.push(`Failed to download converted file "${file.name}".`);
@@ -869,7 +870,15 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
           name = dot > 0 ? `${name.slice(0, dot)}_${count}${name.slice(dot)}` : `${name}_${count}`;
         }
         usedNames.set(file.name, count + 1);
-        entries[name] = bytes;
+        if (file.pages && file.pages > 1) {
+          // Put page images in a folder instead of nesting one ZIP inside another
+          const folder = name.replace(/\.zip$/, "");
+          for (const [imageName, image] of Object.entries(unzipSync(bytes))) {
+            entries[`${folder}/${imageName}`] = image;
+          }
+        } else {
+          entries[name] = bytes;
+        }
       }
 
       const zipped = zipSync(entries, { level: 6 });
@@ -1359,7 +1368,11 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                                   className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-ok px-3.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-55 cursor-pointer"
                                 >
                                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                                  {convertedFile.loading ? "Saving…" : "Download"}
+                                  {convertedFile.loading
+                                    ? "Saving…"
+                                    : convertedFile.pages && convertedFile.pages > 1
+                                    ? `Download ${convertedFile.pages} pages`
+                                    : "Download"}
                                 </button>
                               )}
 

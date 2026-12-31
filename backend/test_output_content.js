@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const ffmpegPath = require('ffmpeg-static');
 const sharp = require('sharp');
-const { zipSync, strToU8 } = require('fflate');
+const { zipSync, unzipSync, strToU8 } = require('fflate');
 const { PDFDocument } = require('pdf-lib');
 const { runSuite } = require('./test_helpers');
 
@@ -47,10 +47,16 @@ function describeMedia(name, data) {
   return stderr.slice(0, stderr.indexOf('Stream mapping'));
 }
 
+async function createPdf(pageSizes) {
+  const doc = await PDFDocument.create();
+  pageSizes.forEach((size, i) => doc.addPage(size).drawText(`Page ${i + 1}`, { x: 20, y: 100 }));
+  return doc.save();
+}
+
 const testVideo = (size) => ['-f', 'lavfi', '-i', `testsrc2=size=${size}:rate=10:duration=1`];
 const testTone = ['-f', 'lavfi', '-i', 'sine=440:duration=1'];
 
-runSuite('OUTPUT CONTENT', { port: 5057, env: { TRUST_PROXY_HOPS: '1' } }, async ({ convertToBuffer, convert, check }) => {
+runSuite('OUTPUT CONTENT', { port: 5057, env: { TRUST_PROXY_HOPS: '1' } }, async ({ api, convertToBuffer, convert, check }) => {
   await check('XLSX -> TXT keeps text next to blank cells', async () => {
     const rows =
       '<row r="1"><c r="A1" s="1"/><c r="B1" t="s"><v>2</v></c><c r="C1"><v>42</v></c></row>' +
@@ -145,6 +151,37 @@ runSuite('OUTPUT CONTENT', { port: 5057, env: { TRUST_PROXY_HOPS: '1' } }, async
     const tall = createMedia('tall.avi', [...testVideo('1440x2560'), '-c:v', 'mpeg4']);
     const info = describeMedia('tall.mp4', await convertToBuffer('tall.avi', tall, 'video', 'mp4'));
     assert.match(info, /1080x1920/);
+  });
+
+  await check('PDF -> image exports every page in order, as a ZIP', async () => {
+    const pdf = await createPdf(Array.from({ length: 11 }, (_, i) => [200 + i * 10, 300]));
+    for (const target of ['png', 'jpg', 'gif']) {
+      const response = await convert('My report.pdf', pdf, 'pdfs', target);
+      assert.equal(response.status, 200, await response.clone().text());
+      const [file] = (await response.json()).files;
+      assert.equal(file.pages, 11);
+      assert.equal(file.name, `My_report_${target}.zip`);
+      const images = unzipSync(new Uint8Array(await (await fetch(api + file.path)).arrayBuffer()));
+      const names = Object.keys(images);
+      assert.equal(names[0], `My_report_page_01.${target}`);
+      assert.equal(names[10], `My_report_page_11.${target}`);
+      // Each page has its own width, so this also proves the order
+      const metadata = await Promise.all(names.map((name) => sharp(images[name]).metadata()));
+      metadata.forEach(({ width, format }, i) => {
+        assert.ok(Math.abs(width - ((200 + i * 10) * 150) / 72) <= 1, `page ${i + 1} is ${width} px wide`);
+        assert.equal(format, target === 'jpg' ? 'jpeg' : target);
+      });
+    }
+    const leftovers = fs.readdirSync(path.join(__dirname, 'uploads')).filter((name) => /^(page|image)_/.test(name));
+    assert.deepEqual(leftovers, []);
+  });
+
+  await check('One-page PDF -> PNG stays a single image, 51 pages are refused', async () => {
+    const single = await convertToBuffer('one.pdf', await createPdf([[200, 300]]), 'pdfs', 'png');
+    assert.equal((await sharp(single).metadata()).format, 'png');
+    const long = await convert('long.pdf', await createPdf(Array(51).fill([200, 300])), 'pdfs', 'png');
+    assert.equal(long.status, 413);
+    assert.match((await long.json()).error, /51 pages.*up to 50/);
   });
 
   await check('Hindi text survives TXT -> PDF -> TXT, across wrapped lines and pages', async () => {

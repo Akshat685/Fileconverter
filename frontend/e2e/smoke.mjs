@@ -176,6 +176,29 @@ try {
     await page.getByRole('dialog').waitFor({ state: 'detached', timeout: 2000 });
   });
 
+  await test('Multi-page PDF downloads as page images, also inside Download all', async () => {
+    const backendRequire = createRequire(path.join(backendDir, 'package.json'));
+    const { PDFDocument } = backendRequire('pdf-lib');
+    const { unzipSync } = backendRequire('fflate');
+    const doc = await PDFDocument.create();
+    for (let i = 0; i < 3; i++) doc.addPage([200, 300]);
+    const pdf = Buffer.from(await doc.save());
+    await page.goto(`${FRONTEND_URL}/converter/pdf-to-png`);
+    await page.locator('input[type="file"]').setInputFiles([
+      { name: 'a.pdf', mimeType: 'application/pdf', buffer: pdf },
+      { name: 'b.pdf', mimeType: 'application/pdf', buffer: pdf },
+    ]);
+    await page.locator('button[aria-expanded]', { hasText: /^PNG$/ }).nth(1).waitFor();
+    await page.keyboard.press('Control+Enter');
+    const buttons = page.getByRole('button', { name: 'Download 3 pages' });
+    await buttons.nth(1).waitFor({ timeout: 30000 });
+    const [single] = await Promise.all([page.waitForEvent('download'), buttons.first().click()]);
+    assert(single.suggestedFilename() === 'a_png.zip', `Unexpected name ${single.suggestedFilename()}`);
+    const [all] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /Download all/i }).click()]);
+    const names = Object.keys(unzipSync(new Uint8Array(fs.readFileSync(await all.path()))));
+    assert(names.length === 6 && names.includes('b_png/b_page_3.png'), `Unexpected ZIP contents: ${names.join(', ')}`);
+  });
+
   await test('Every related converter link offers its conversion', async () => {
     const links = new Set();
     for (const source of ['mp3', 'wav', 'aac', 'flac', 'mp4', 'avi', 'mov', 'webm', 'zip', '7z', 'pdf', 'txt', 'png', 'jpg', 'webp', 'svg', 'gif']) {

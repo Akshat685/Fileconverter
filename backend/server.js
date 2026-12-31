@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const cors = require('cors');
 const { execFile } = require('child_process');
 const util = require('util');
+const { pipeline } = require('stream/promises');
 const { fileTypeFromBuffer } = require('file-type');
 const ffmpeg = require('fluent-ffmpeg');
 const ffmpegPath = require('ffmpeg-static');
@@ -76,6 +77,9 @@ const MAX_ANIMATION_PIXELS = 100_000_000;
 const ANIMATED_IMAGE_FORMATS = new Set(['gif', 'webp']);
 const MAX_PDF_PNG_BYTES = 8 * 1024 * 1024;
 const PDF_RENDER_DPI = 150;
+const MAX_PDF_IMAGE_PAGES = 50;
+// Results are held in browser memory, so this keeps large ZIPs manageable
+const MAX_PDF_IMAGES_BYTES = 200 * 1024 * 1024;
 
 // FFmpeg picks a demuxer from file contents. Without these lists, a playlist (such as DASH) renamed
 // to .mp3 makes the server open whatever URLs or local files it names.
@@ -361,7 +365,7 @@ const upload = multer({
   },
 });
 
-/** Returns the first page size in points, or throws when the PDF is unreadable. */
+/** Returns the size of every page in points, or throws when the PDF is unreadable. */
 async function inspectPDF(inputPath, displayName) {
   try {
     return await runDocumentTask('inspectPdf', { inputPath });
@@ -557,62 +561,96 @@ async function convertImage(inputPath, outputPath, format, displayName) {
   }
 }
 
-async function convertPdfToImage(inputPath, outputPath, format, displayName) {
-  const pageSize = await inspectPDF(inputPath, displayName);
-
+/** Renders one PDF page and returns the path of a temporary image that Sharp can read. */
+async function renderPdfPage(inputPath, page, { width, height }, format) {
   // A tiny PDF can declare an enormous page, so cap the rendered size (square root of the pixel limit)
   const maxSide = Math.floor(Math.sqrt(format === 'gif' ? MAX_BUFFERED_IMAGE_PIXELS : MAX_IMAGE_PIXELS));
-  const renderedSide = (Math.max(pageSize.width, pageSize.height) / 72) * PDF_RENDER_DPI;
+  const renderedSide = (Math.max(width, height) / 72) * PDF_RENDER_DPI;
   const sizeArgs = renderedSide > maxSide ? ['-scale-to', String(maxSide)] : ['-r', String(PDF_RENDER_DPI)];
 
-  const tempBase = path.join(convertedDir, `poppler_${crypto.randomUUID()}`);
+  const tempBase = path.join(uploadsDir, `page_${crypto.randomUUID()}`);
   try {
-    if (format === 'gif') {
-      const tempPngPath = `${tempBase}.png`;
-      await execFilePromise('pdftoppm', ['-png', '-singlefile', ...sizeArgs, inputPath, tempBase], { timeout: 60000 });
-      await sharp(tempPngPath).gif().toFile(outputPath);
-      await cleanupFiles([tempPngPath]);
-      return;
-    }
-
-    const formatOption = format === 'jpg' ? '-jpeg' : `-${format}`;
-    await execFilePromise('pdftoppm', [formatOption, '-singlefile', ...sizeArgs, inputPath, tempBase], { timeout: 60000 });
-    const generatedExt = format === 'jpg' ? 'jpg' : format;
-    const generatedPath = `${tempBase}.${generatedExt}`;
-    await fsPromises.rename(generatedPath, outputPath);
-    return;
+    // Poppler compresses PNG slowly, so it writes TIFF and Sharp does the final encoding
+    const pageArgs = ['-f', String(page), '-l', String(page)];
+    await execFilePromise('pdftoppm', ['-tiff', '-singlefile', ...pageArgs, ...sizeArgs, inputPath, tempBase], {
+      timeout: 60000,
+    });
+    return `${tempBase}.tif`;
   } catch (popplerErr) {
     console.warn(`Poppler failed, trying pdf2pic fallback: ${popplerErr.message}`);
-    await cleanupFiles([`${tempBase}.png`, `${tempBase}.jpg`, `${tempBase}.jpeg`]);
+    await cleanupFiles([`${tempBase}.tif`]);
   }
 
   throwIfJobStopped();
   try {
-    const tempFilename = `pdf2pic_${crypto.randomUUID()}`;
     const converter = fromPath(inputPath, {
-      density: 150,
-      saveFilename: tempFilename,
-      savePath: convertedDir,
-      format: format === 'gif' ? 'png' : format,
+      density: PDF_RENDER_DPI,
+      saveFilename: path.basename(tempBase),
+      savePath: uploadsDir,
+      format: 'png',
       width: 1200,
       height: 1600,
     });
-    const result = await converter(1);
-    if (!result || !result.path) {
-      throw new Error('pdf2pic returned no output.');
-    }
-    if (format === 'gif') {
-      await sharp(result.path).gif().toFile(outputPath);
-      await cleanupFiles([result.path]);
-    } else {
-      await fsPromises.rename(result.path, outputPath);
-    }
+    const result = await converter(page);
+    if (!result?.path) throw new Error('pdf2pic returned no output.');
+    return result.path;
   } catch (pdf2picErr) {
     console.error(`pdf2pic fallback failed: ${pdf2picErr.message}`);
     throw new HttpError(500, 'PDF to image conversion failed on the server.');
   }
 }
 
+async function writeZip(outputPath, entries, level) {
+  // One file at a time keeps the entries in the given order
+  const archive = new ZipArchive({ zlib: { level }, statConcurrency: 1 });
+  for (const { filePath, name } of entries) archive.file(filePath, { name });
+  await Promise.all([pipeline(archive, fs.createWriteStream(outputPath)), archive.finalize()]);
+}
+
+/** Writes one image, or a ZIP of images when there are several pages. Returns the number of pages. */
+async function convertPdfToImage(inputPath, outputPath, format, displayName) {
+  const pageSizes = await inspectPDF(inputPath, displayName);
+  const pageCount = pageSizes.length;
+  if (pageCount === 0) throw new HttpError(400, `"${displayName}" has no pages.`);
+  if (pageCount > MAX_PDF_IMAGE_PAGES) {
+    throw new HttpError(
+      413,
+      `"${displayName}" has ${pageCount} pages. PDF to image supports up to ${MAX_PDF_IMAGE_PAGES}, so split the PDF first.`
+    );
+  }
+
+  const baseName = sanitizeBaseName(displayName);
+  const digits = String(pageCount).length;
+  const images = [];
+  let totalBytes = 0;
+  try {
+    for (const [index, pageSize] of pageSizes.entries()) {
+      throwIfJobStopped();
+      const page = index + 1;
+      const filePath = pageCount === 1 ? outputPath : path.join(uploadsDir, `image_${crypto.randomUUID()}`);
+      images.push({ filePath, name: `${baseName}_page_${String(page).padStart(digits, '0')}.${format}` });
+
+      const rendered = await renderPdfPage(inputPath, page, pageSize, format);
+      try {
+        const image = openImage(rendered);
+        const encoded = format === 'jpg' ? await toJpeg(image) : image.toFormat(format);
+        totalBytes += (await encoded.toFile(filePath)).size;
+      } finally {
+        await cleanupFiles([rendered]);
+      }
+      if (totalBytes > MAX_PDF_IMAGES_BYTES) {
+        throw new HttpError(413, `The images from "${displayName}" are too large together. Try JPG, or split the PDF first.`);
+      }
+    }
+    // Images are already compressed, so they are stored as they are
+    if (pageCount > 1) await writeZip(outputPath, images, 0);
+    return pageCount;
+  } finally {
+    if (pageCount > 1) await cleanupFiles(images.map((image) => image.filePath));
+  }
+}
+
+/** Returns the number of images when converting to an image format. */
 async function convertPdf(inputPath, outputPath, format, displayName) {
   const inputExt = path.extname(displayName).toLowerCase().slice(1);
   if (inputExt !== 'pdf') {
@@ -620,8 +658,7 @@ async function convertPdf(inputPath, outputPath, format, displayName) {
   }
 
   if (['jpg', 'png', 'gif'].includes(format)) {
-    await convertPdfToImage(inputPath, outputPath, format, displayName);
-    return;
+    return convertPdfToImage(inputPath, outputPath, format, displayName);
   }
 
   await inspectPDF(inputPath, displayName);
@@ -782,17 +819,8 @@ async function convertMedia(inputPath, outputPath, format) {
 
 async function convertArchive(inputPath, outputPath, format, displayName) {
   if (format === 'zip') {
-    const entryName = path.basename(displayName || 'file');
-    return new Promise((resolve, reject) => {
-      const output = fs.createWriteStream(outputPath);
-      const archive = new ZipArchive({ zlib: { level: 9 } });
-      output.on('close', resolve);
-      output.on('error', reject);
-      archive.on('error', (err) => reject(new Error(`Archive conversion failed: ${err.message}`)));
-      archive.pipe(output);
-      archive.file(inputPath, { name: entryName });
-      archive.finalize();
-    });
+    await writeZip(outputPath, [{ filePath: inputPath, name: path.basename(displayName || 'file') }], 9);
+    return;
   }
 
   if (format === '7z') {
@@ -945,13 +973,14 @@ app.post('/api/convert', checkProxyHops, convertLimiter, limitPendingRequests, u
       const inputPath = path.resolve(file.path);
       await verifyNoDisguisedExecutable(inputPath, inputExt);
       const safeDisplayBase = sanitizeBaseName(file.originalname);
-      const internalFilename = `${safeDisplayBase}_${crypto.randomUUID().slice(0, 8)}.${outputExt}`;
-      const outputPath = path.resolve(convertedDir, internalFilename);
+      let internalFilename = `${safeDisplayBase}_${crypto.randomUUID().slice(0, 8)}.${outputExt}`;
+      let outputPath = path.resolve(convertedDir, internalFilename);
       if (!isPathInsideDir(outputPath, convertedDir)) {
         throw new HttpError(400, 'Invalid output path.');
       }
 
-      const displayOutputName = `${safeDisplayBase}.${outputExt}`;
+      let displayOutputName = `${safeDisplayBase}.${outputExt}`;
+      let pages = 1;
 
       try {
         await runConversion(
@@ -966,7 +995,7 @@ app.post('/api/convert', checkProxyHops, convertLimiter, limitPendingRequests, u
                 break;
               }
               case 'pdfs':
-                await convertPdf(inputPath, outputPath, outputExt, file.originalname);
+                pages = (await convertPdf(inputPath, outputPath, outputExt, file.originalname)) || 1;
                 break;
               case 'audio':
               case 'video':
@@ -987,6 +1016,13 @@ app.post('/api/convert', checkProxyHops, convertLimiter, limitPendingRequests, u
           },
           { clientSignal: client.signal, timeoutMs: conversionTimeout }
         );
+        if (pages > 1) {
+          internalFilename = `${path.parse(internalFilename).name}.zip`;
+          displayOutputName = `${safeDisplayBase}_${outputExt}.zip`;
+          const zipPath = path.join(convertedDir, internalFilename);
+          await fsPromises.rename(outputPath, zipPath);
+          outputPath = zipPath;
+        }
       } catch (err) {
         await cleanupFiles([outputPath]);
         throw err;
@@ -997,6 +1033,8 @@ app.post('/api/convert', checkProxyHops, convertLimiter, limitPendingRequests, u
         name: displayOutputName,
         path: `/converted/${internalFilename}`,
         originalName: path.basename(file.originalname),
+        // More than 1 means the result is a ZIP with one image per page
+        pages,
       });
     }
 

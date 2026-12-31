@@ -106,11 +106,11 @@ const tasks = {
     await writeTextAsFormat(text, outputPath, format);
   },
 
-  /** Resolves to the first page size in points. Rejects when the PDF cannot be loaded. */
+  /** Resolves to the size of every page in points. Rejects when the PDF cannot be loaded. */
   async inspectPdf({ inputPath }) {
     const { PDFDocument } = require('pdf-lib');
     const doc = await PDFDocument.load(await fsPromises.readFile(inputPath), { ignoreEncryption: true });
-    return doc.getPageCount() > 0 ? doc.getPage(0).getSize() : { width: 0, height: 0 };
+    return doc.getPages().map((page) => page.getSize());
   },
 
   async parsePdfText({ inputPath }) {
