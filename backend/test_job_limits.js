@@ -8,13 +8,13 @@ const { runSuite } = require('./test_helpers');
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** A clip that takes far longer to convert to WEBM than these tests run. */
+/** A clip that needs many times the 5 second limit to convert to WEBM, even on a fast machine. */
 function createSlowVideo() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fc-jobs-'));
   try {
     const file = path.join(dir, 'slow.mp4');
-    const source = 'testsrc2=size=1280x720:rate=30:duration=20';
-    execFileSync(require('ffmpeg-static'), ['-loglevel', 'error', '-f', 'lavfi', '-i', source, '-preset', 'ultrafast', file]);
+    const source = 'testsrc2=size=1920x1080:rate=30:duration=90';
+    execFileSync(require('ffmpeg-static'), ['-loglevel', 'error', '-f', 'lavfi', '-i', source, '-preset', 'ultrafast', '-crf', '40', file]);
     return fs.readFileSync(file);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
