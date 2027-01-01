@@ -53,6 +53,7 @@ export interface ConvertedFile {
   viaClient?: boolean;
   /** More than 1 when the result is a ZIP with one image per PDF page. */
   pages?: number;
+  /** Why this file could not be converted. */
   error?: string;
 }
 

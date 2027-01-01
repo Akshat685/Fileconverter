@@ -161,11 +161,11 @@ runSuite('OUTPUT CONTENT', { port: 5057, env: { TRUST_PROXY_HOPS: '1' } }, async
       assert.equal(response.status, 200, await response.clone().text());
       const [file] = (await response.json()).files;
       assert.equal(file.pages, 11);
-      assert.equal(file.name, `My_report_${target}.zip`);
+      assert.equal(file.name, `My report_${target}.zip`);
       const images = unzipSync(new Uint8Array(await (await fetch(api + file.path)).arrayBuffer()));
       const names = Object.keys(images);
-      assert.equal(names[0], `My_report_page_01.${target}`);
-      assert.equal(names[10], `My_report_page_11.${target}`);
+      assert.equal(names[0], `My report_page_01.${target}`);
+      assert.equal(names[10], `My report_page_11.${target}`);
       // Each page has its own width, so this also proves the order
       const metadata = await Promise.all(names.map((name) => sharp(images[name]).metadata()));
       metadata.forEach(({ width, format }, i) => {
@@ -233,6 +233,50 @@ runSuite('OUTPUT CONTENT', { port: 5057, env: { TRUST_PROXY_HOPS: '1' } }, async
     assert.deepEqual(names.sort(), Object.keys(source).sort());
     for (const name of names) assert.ok(Buffer.from(result[name]).equals(Buffer.from(source[name])), name);
     assert.ok('empty folder/' in result, 'Empty folder was lost');
+  });
+
+  /** Sends several TXT files in one request, to be converted to DOCX. */
+  async function convertBatch(files) {
+    const form = new FormData();
+    for (const [name, text] of files) form.append('files', new Blob([text]), name);
+    form.append('formats', JSON.stringify(files.map(([name]) => ({ name, type: 'document', target: 'docx' }))));
+    const response = await fetch(`${api}/api/convert`, { method: 'POST', body: form });
+    return { status: response.status, body: await response.json() };
+  }
+
+  await check('One bad file does not stop the rest of its batch', async () => {
+    const mixed = await convertBatch([['a.txt', 'first'], ['empty.txt', ' '], ['c.txt', 'third']]);
+    assert.equal(mixed.status, 200);
+    assert.deepEqual(mixed.body.files.map((file) => file.name), ['a.docx', 'empty.txt', 'c.docx']);
+    assert.match(mixed.body.files[1].error, /is empty/);
+    assert.equal(mixed.body.files[1].path, undefined);
+    for (const [index, text] of [[0, 'first'], [2, 'third']]) {
+      const docx = new Uint8Array(await (await fetch(api + mixed.body.files[index].path)).arrayBuffer());
+      assert.match(Buffer.from(unzipSync(docx)['word/document.xml']).toString(), new RegExp(text));
+      assert.equal((await fetch(`${api}/api/delete/${path.basename(mixed.body.files[index].path)}`, { method: 'DELETE' })).status, 200);
+    }
+
+    const allBad = await convertBatch([['x.txt', ''], ['y.txt', '']]);
+    assert.equal(allBad.status, 400);
+    assert.match(allBad.body.error, /x\.txt/);
+    assert.match(allBad.body.files[1].error, /y\.txt/);
+  });
+
+  await check('File names keep every language, but nothing unsafe', async () => {
+    const names = [
+      ['résumé 2026 (final).txt', 'résumé 2026 (final).docx'],
+      ['मेरा पत्र.txt', 'मेरा पत्र.docx'],
+      ['履歴書.txt', '履歴書.docx'],
+      ['a\u202Etxt:b.txt', 'a_txt_b.docx'],
+      ['...txt', 'converted.docx'],
+    ];
+    const { status, body } = await convertBatch(names.map(([input]) => [input, 'text']));
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.deepEqual(body.files.map((file) => file.name), names.map(([, output]) => output));
+    for (const file of body.files) {
+      assert.match(file.path, /^\/converted\/[0-9a-f-]{36}\.docx$/);
+      await fetch(`${api}/api/delete/${path.basename(file.path)}`, { method: 'DELETE' });
+    }
   });
 
   await check('FB2 -> TXT leaves out embedded cover data', async () => {

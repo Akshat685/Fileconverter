@@ -194,9 +194,26 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
     });
   }, []);
 
+  /** Removes results that no longer match the chosen format. */
+  const discardResults = (ids: string[]) => {
+    const isStale = (file: ConvertedFile) => ids.includes(file.originalId);
+    revokeConvertedUrls(convertedFiles.filter(isStale));
+    setConvertedFiles((prev) => prev.filter((file) => !isStale(file)));
+  };
+
   const appendFiles = useCallback(
-    (incoming: Array<{ file: File; source: FileItem["source"]; sourceUrl?: string }>) => {
-      if (incoming.length === 0) return;
+    (chosen: Array<{ file: File; source: FileItem["source"]; sourceUrl?: string }>) => {
+      // The server refuses a whole upload if one file has an unknown type
+      const isSupported = ({ file }: { file: File }) =>
+        ACCEPTED_EXTENSIONS.includes(`.${file.name.split(".").pop()?.toLowerCase()}`);
+      const incoming = chosen.filter(isSupported);
+      const skipped = chosen.filter((entry) => !isSupported(entry)).map((entry) => `"${entry.file.name}"`);
+      const skippedMessage =
+        skipped.length > 0 ? `Not added, because the file type is not supported: ${skipped.join(", ")}.` : null;
+      if (incoming.length === 0) {
+        if (skippedMessage) setErrorMessage(skippedMessage);
+        return;
+      }
 
       const oversized = incoming.find((entry) => entry.file.size > MAX_FILE_SIZE_BYTES);
       if (oversized) {
@@ -238,7 +255,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
           revokeConvertedUrls(old);
           return [];
         });
-        setErrorMessage(null);
+        setErrorMessage(skippedMessage);
         setConfirmClear(false);
         setStatusAnnouncement(`Added ${mapped.length} file${mapped.length > 1 ? "s" : ""} to the queue.`);
         return [...prev, ...mapped];
@@ -428,6 +445,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
 
   const selectSubSection = (id: string, subSection: string) => {
     setCompressErrors({});
+    discardResults([id]);
     setSelectedFiles((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
@@ -467,6 +485,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
 
     setCompressErrors({});
     setErrorMessage(null);
+    if (target.selectedFormat !== `${subSection}:${format}`) discardResults([id]);
     setSelectedFiles((prev) =>
       prev.map((item) =>
         item.id === id
@@ -487,6 +506,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
     const [subSection, fmt] = encoded.split(":");
     setCompressErrors({});
     setErrorMessage(null);
+    discardResults(selectedFiles.filter((item) => item.selectedFormat !== encoded).map((item) => item.id));
     setSelectedFiles((prev) =>
       prev.map((item) => {
         if (subSection === "compressor") {
@@ -676,7 +696,16 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
     setStatusAnnouncement(`Converting ${tasks.length} file${tasks.length > 1 ? "s" : ""}...`);
 
     const completedMap = new Map<string, ConvertedFile>();
-    const errors: string[] = [];
+    const markFailed = (task: PreparedTask, error: string) => {
+      completedMap.set(task.id, {
+        originalId: task.id,
+        name: task.name,
+        url: "",
+        loading: false,
+        converting: false,
+        error,
+      });
+    };
 
     try {
       // 1. Instant browser-side image conversion / compression
@@ -701,7 +730,8 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
               viaClient: true,
             });
           } catch (err) {
-            errors.push(
+            markFailed(
+              task,
               err instanceof Error ? err.message : `Failed to convert "${task.name}" in browser.`
             );
           }
@@ -745,7 +775,12 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
             } else {
               let serverMsg = `Conversion failed with status ${xhr.status}.`;
               try {
-                const errorData = JSON.parse(xhr.responseText) as { error?: string };
+                const errorData = JSON.parse(xhr.responseText) as { error?: string; files?: unknown[] };
+                // Every file failed, and the server gives a reason for each one
+                if (errorData.files) {
+                  resolve(xhr.responseText);
+                  return;
+                }
                 if (errorData.error) serverMsg = errorData.error;
               } catch {
                 // Keep status message
@@ -763,10 +798,17 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
         xhrRef.current = null;
         setUploadProgress(100);
 
-        const data = JSON.parse(responseText) as { files: Array<{ name: string; path: string; pages?: number }> };
+        const data = JSON.parse(responseText) as {
+          files: Array<{ name: string; path?: string; pages?: number; error?: string }>;
+        };
 
         await Promise.all(
           data.files.map(async (file, index) => {
+            const task = serverTasks[index];
+            if (!file.path) {
+              markFailed(task, file.error || "This file could not be converted.");
+              return;
+            }
             try {
               const fileRes = await fetch(`${API_URL}${file.path}`);
               if (!fileRes.ok) throw new Error(`Download fetch failed (${fileRes.status})`);
@@ -780,9 +822,8 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
               }).catch(() => {});
               const url = URL.createObjectURL(blob);
               convertedUrlsRef.current.add(url);
-              const originalId = serverTasks[index].id;
-              completedMap.set(originalId, {
-                originalId,
+              completedMap.set(task.id, {
+                originalId: task.id,
                 name: file.name,
                 url,
                 blob,
@@ -793,29 +834,30 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                 pages: file.pages,
               });
             } catch {
-              errors.push(`Failed to download converted file "${file.name}".`);
+              markFailed(task, `Failed to download converted file "${file.name}".`);
             }
           })
         );
       }
 
-      const validConverted = tasks
+      const results = tasks
         .map((t) => completedMap.get(t.id))
         .filter((entry): entry is ConvertedFile => Boolean(entry));
-      setConvertedFiles(validConverted);
+      setConvertedFiles(results);
 
-      if (validConverted.length === 0) {
-        setErrorMessage(
-          errors[0] || "No files finished converting. Check your file formats and try again."
-        );
-        setStatusAnnouncement("Conversion failed.");
-      } else if (errors.length > 0 || validConverted.length < tasks.length) {
-        setErrorMessage(
-          errors[0] || "Some files could not be converted. Retry the remaining items."
-        );
-        setStatusAnnouncement(`${validConverted.length} of ${tasks.length} files converted.`);
+      const failed = results.filter((entry) => entry.error);
+      const convertedCount = results.length - failed.length;
+      if (failed.length === 0) {
+        setStatusAnnouncement(`All ${convertedCount} files ready to download.`);
       } else {
-        setStatusAnnouncement(`All ${validConverted.length} files ready to download.`);
+        setErrorMessage(
+          tasks.length === 1
+            ? failed[0].error || "Conversion failed."
+            : `${failed.length} of ${tasks.length} files could not be converted. The reason is shown next to each one.`
+        );
+        setStatusAnnouncement(
+          convertedCount === 0 ? "Conversion failed." : `${convertedCount} of ${tasks.length} files converted.`
+        );
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Unknown error during conversion.";
@@ -1177,7 +1219,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                         <button
                           type="button"
                           onClick={clearQueue}
-                          className="min-h-[34px] rounded-md bg-err px-2.5 font-medium text-white cursor-pointer"
+                          className="min-h-[34px] rounded-md bg-err px-2.5 font-medium text-white dark:text-canvas cursor-pointer"
                         >
                           Confirm
                         </button>
@@ -1365,7 +1407,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                                   type="button"
                                   onClick={() => handleDownload(convertedFile)}
                                   disabled={convertedFile.loading}
-                                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-ok px-3.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-55 cursor-pointer"
+                                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-ok px-3.5 text-xs font-semibold text-white dark:text-canvas transition-opacity hover:opacity-90 disabled:opacity-55 cursor-pointer"
                                 >
                                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
                                   {convertedFile.loading
@@ -1448,6 +1490,10 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                             )}
                           </AnimatePresence>
 
+                          {convertedFile?.error && selectedFiles.length > 1 && (
+                            <p className="mt-2.5 text-xs font-medium text-err">{convertedFile.error}</p>
+                          )}
+
                           {compressErrors[item.id] && (
                             <p className="mt-2.5 text-xs font-medium text-err">
                               {compressErrors[item.id]}
@@ -1509,7 +1555,7 @@ export default function Dropbox({ defaultTargetHint }: DropboxProps) {
                 type="button"
                 disabled={isZipping}
                 onClick={handleDownloadAllZip}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-ok/35 bg-ok-soft px-4 py-2.5 text-sm font-semibold text-ok transition-colors hover:bg-ok hover:text-white disabled:opacity-60 cursor-pointer"
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-ok/35 bg-ok-soft px-4 py-2.5 text-sm font-semibold text-ok transition-colors hover:bg-ok hover:text-white dark:hover:text-canvas disabled:opacity-60 cursor-pointer"
               >
                 {isZipping ? (
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />

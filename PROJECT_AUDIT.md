@@ -35,6 +35,10 @@ Later the same day, these were fixed too:
 | P1-7 ZIP and 7Z | Archives are unpacked and packed again, keeping names and folders. Limits: 10,000 entries, 500 MB unpacked. Password-protected archives and archives with links are refused |
 | P1-15 PDF to image on Render | Not a problem: PDF to PNG worked on the live server on 2026-12-31 |
 | P2-1 Formats that always fail | AAC, WMA, MKV, WMV and MPG use the right FFmpeg names. WMV, MPG, 3GP and 3G2 outputs were not retested and are not offered |
+| P2-2 Old result kept | Changing a file's format removes its earlier result |
+| P2-3 One bad file failed the batch | Each file gets its own result or error. Files of an unsupported type are left out when they are added |
+| P2-5 Dark mode contrast | Dark text on the green Download and red Confirm buttons, 8:1 and 6:1 or better |
+| P2-7 Garbled file names | Names in every language are kept. Files on the server have random names |
 | P2-8 File names in logs | Converted file names are no longer logged |
 | P3-4, P3-7 Outdated text | Corrected. The site also now says that documents keep text only and that archives are packed inside, not unpacked |
 

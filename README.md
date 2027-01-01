@@ -11,6 +11,7 @@ The backend runs on a free server that sleeps when idle, so the first conversion
 ## What it does
 
 - Converts up to 5 files at once, 100 MB each, with a separate output format for each file
+- Keeps going when one file in a batch fails, and shows why it failed
 - Converts common images inside the browser, so those files are never uploaded
 - Compresses JPG, PNG, GIF, SVG and PDF files
 - Exports every page of a PDF as an image, up to 50 pages
@@ -123,6 +124,8 @@ There is no database and there are no user accounts. Files are kept on the serve
 | `DELETE /api/delete/:filename` | Deletes a result |
 | `GET /health` | Shows that the server is running |
 
+`POST /api/convert` answers with one entry per file, in the order they were sent: `name` and `path` for a result, or `name` and `error` for a file that failed.
+
 ## Handling risky files
 
 Anyone can upload anything, so a file is treated as unsafe until it is checked:
@@ -138,10 +141,10 @@ Anyone can upload anything, so a file is treated as unsafe until it is checked:
 
 | Command | Run in | Checks |
 |---|---|---|
-| `npm test` | `backend` | 49 tests: conversions, the contents of the results, hostile files and job limits |
+| `npm test` | `backend` | 51 tests: conversions, the contents of the results, hostile files and job limits |
 | `npm run lint` | `frontend` | Code style |
 | `npm run build` | `frontend` | Types and production build |
-| `npm run test:e2e` | `frontend` | 7 tests in a real browser |
+| `npm run test:e2e` | `frontend` | 8 tests in a real browser |
 
 `npm test` needs Poppler. Before the browser tests, run `npx playwright install chromium`, then `npm run build`.
 

@@ -199,6 +199,47 @@ try {
     assert(names.length === 6 && names.includes('b_png/b_page_3.png'), `Unexpected ZIP contents: ${names.join(', ')}`);
   });
 
+  await test('One bad file, a changed format, file names, and the dark Download button', async () => {
+    await page.goto(`${FRONTEND_URL}/converter/txt-to-pdf`);
+    const text = (name, content) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(content) });
+    await page.locator('input[type="file"]').setInputFiles([text('मेरा पत्र.txt', 'नमस्ते'), text('empty.txt', ' '), text('notes.xyz', 'x')]);
+    await page.getByText(/not supported: "notes\.xyz"/).waitFor();
+    await page.getByText('Queue (2/5)').waitFor();
+    await page.keyboard.press('Control+Enter');
+    await page.getByText('1 of 2 files could not be converted.').waitFor({ timeout: 20000 });
+    await page.getByText('"empty.txt" is empty.').waitFor();
+
+    const downloadButton = page.getByRole('button', { name: 'Download', exact: true });
+    assert((await downloadButton.count()) === 1, 'Expected one finished file');
+    const [download] = await Promise.all([page.waitForEvent('download'), downloadButton.click()]);
+    assert(download.suggestedFilename() === 'मेरा पत्र.pdf', `Unexpected name ${download.suggestedFilename()}`);
+
+    await page.getByRole('button', { name: /Switch to dark mode/i }).click();
+    await page.waitForTimeout(400);
+    const contrast = await downloadButton.evaluate((button) => {
+      const luminance = (color) => {
+        const canvas = document.createElement('canvas').getContext('2d');
+        canvas.fillStyle = color;
+        canvas.fillRect(0, 0, 1, 1);
+        const [r, g, b] = [...canvas.getImageData(0, 0, 1, 1).data].map((v) =>
+          v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4
+        );
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const style = getComputedStyle(button);
+      const [light, dark] = [luminance(style.color), luminance(style.backgroundColor)].sort((a, b) => b - a);
+      return (light + 0.05) / (dark + 0.05);
+    });
+    assert(contrast >= 4.5, `Download button contrast is ${contrast.toFixed(2)}:1 in dark mode`);
+    if (process.env.SCREENSHOT) await page.screenshot({ path: process.env.SCREENSHOT, fullPage: true });
+    await page.getByRole('button', { name: /Switch to light mode/i }).click();
+
+    // A result for the old format must not stay downloadable
+    await page.locator('button[aria-expanded]', { hasText: /^PDF$/ }).first().click();
+    await page.getByRole('button', { name: 'DOCX', exact: true }).click();
+    await downloadButton.waitFor({ state: 'detached', timeout: 3000 });
+  });
+
   await test('Every related converter link offers its conversion', async () => {
     const links = new Set();
     for (const source of ['mp3', 'wav', 'aac', 'flac', 'mp4', 'avi', 'mov', 'webm', 'zip', '7z', 'pdf', 'txt', 'png', 'jpg', 'webp', 'svg', 'gif']) {

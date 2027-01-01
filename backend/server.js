@@ -125,14 +125,15 @@ const supportedFormats = {
   ebook: ['pdf', 'txt', 'docx', 'rtf', 'odt'],
 };
 
+/** Keeps letters of every language, and replaces only what is unsafe or not allowed in a file name. */
 function sanitizeBaseName(name) {
   const raw = path.basename(String(name || 'file'), path.extname(String(name || '')));
   const cleaned = raw
-    .normalize('NFKD')
-    .replace(/[^a-zA-Z0-9._-]+/g, '_')
-    .replace(/^[._-]+|[._-]+$/g, '')
-    .slice(0, 64);
-  return cleaned || 'converted';
+    .normalize('NFC')
+    // Invisible characters can disguise a name, but Hindi and other scripts need the two joiners
+    .replace(/(?![\u200c\u200d])[\p{C}<>:"/\\|?*]+/gu, '_')
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+  return [...cleaned].slice(0, 64).join('').trim() || 'converted';
 }
 
 function isPathInsideDir(candidatePath, baseDir) {
@@ -349,6 +350,8 @@ const trackedStorage = multer.diskStorage({
 
 const upload = multer({
   storage: trackedStorage,
+  // Browsers send file names as UTF-8
+  defParamCharset: 'utf8',
   limits: {
     fileSize: 100 * 1024 * 1024,
     files: 5,
@@ -887,6 +890,99 @@ async function cleanupFiles(filePaths) {
   }
 }
 
+/** Checks and converts one uploaded file. */
+async function convertUpload(file, formatInfo, clientSignal) {
+  const inputExt = path.extname(file.originalname).toLowerCase().slice(1);
+  const outputExt = String(formatInfo.target || '').toLowerCase().split(' ')[0];
+  const conversionType = String(formatInfo.type || '').toLowerCase();
+
+  if (!conversionType || !outputExt) {
+    throw new HttpError(400, 'Invalid format information: type and target are required.');
+  }
+  if (!Object.prototype.hasOwnProperty.call(supportedFormats, conversionType)) {
+    throw new HttpError(400, `Unsupported conversion type: ${conversionType}.`);
+  }
+  if (!supportedFormats[conversionType].includes(outputExt)) {
+    throw new HttpError(
+      400,
+      `Unsupported output format: ${outputExt} for type ${conversionType}. Supported formats: ${supportedFormats[conversionType].join(', ')}`
+    );
+  }
+  if (!allFormats.includes(inputExt)) {
+    throw new HttpError(400, `Unsupported input format: ${inputExt}.`);
+  }
+
+  const inputPath = path.resolve(file.path);
+  await verifyNoDisguisedExecutable(inputPath, inputExt);
+  const safeDisplayBase = sanitizeBaseName(file.originalname);
+  // Never built from the user's file name, which can hold any characters
+  let internalFilename = `${crypto.randomUUID()}.${outputExt}`;
+  let outputPath = path.resolve(convertedDir, internalFilename);
+  if (!isPathInsideDir(outputPath, convertedDir)) {
+    throw new HttpError(400, 'Invalid output path.');
+  }
+
+  let displayOutputName = `${safeDisplayBase}.${outputExt}`;
+  let pages = 1;
+
+  try {
+    await runConversion(
+      async () => {
+        switch (conversionType) {
+          case 'image':
+            await convertImage(inputPath, outputPath, outputExt, file.originalname);
+            break;
+          case 'compressor': {
+            const quality = typeof formatInfo.quality === 'number' ? formatInfo.quality : 80;
+            await convertCompressor(inputPath, outputPath, outputExt, quality, file.originalname);
+            break;
+          }
+          case 'pdfs':
+            pages = (await convertPdf(inputPath, outputPath, outputExt, file.originalname)) || 1;
+            break;
+          case 'audio':
+          case 'video':
+            await convertMedia(inputPath, outputPath, outputExt);
+            break;
+          case 'document':
+            await convertDocument(inputPath, outputPath, outputExt, file.originalname);
+            break;
+          case 'ebook':
+            await convertDocument(inputPath, outputPath, outputExt, file.originalname);
+            break;
+          case 'archive':
+            await convertArchive(inputPath, outputPath, outputExt, file.originalname, uploadsDir);
+            break;
+          default:
+            throw new HttpError(400, `Unsupported conversion type: ${conversionType}.`);
+        }
+      },
+      { clientSignal, timeoutMs: conversionTimeout }
+    );
+    if (pages > 1) {
+      internalFilename = `${path.parse(internalFilename).name}.zip`;
+      displayOutputName = `${safeDisplayBase}_${outputExt}.zip`;
+      const zipPath = path.join(convertedDir, internalFilename);
+      await fsPromises.rename(outputPath, zipPath);
+      outputPath = zipPath;
+    }
+  } catch (err) {
+    await cleanupFiles([outputPath]);
+    throw err;
+  }
+
+  return {
+    outputPath,
+    result: {
+      name: displayOutputName,
+      path: `/converted/${internalFilename}`,
+      originalName: path.basename(file.originalname),
+      // More than 1 means the result is a ZIP with one image per page
+      pages,
+    },
+  };
+}
+
 app.post('/api/convert', checkProxyHops, convertLimiter, limitPendingRequests, upload.array('files', 5), async (req, res, next) => {
   const files = req.files || [];
   const uploadedPaths = [
@@ -924,97 +1020,31 @@ app.post('/api/convert', checkProxyHops, convertLimiter, limitPendingRequests, u
 
     const outputFiles = [];
 
+    let firstError;
     for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      const formatInfo = formats[i] || {};
-      const inputExt = path.extname(file.originalname).toLowerCase().slice(1);
-      const outputExt = String(formatInfo.target || '').toLowerCase().split(' ')[0];
-      const conversionType = String(formatInfo.type || '').toLowerCase();
-
-      if (!conversionType || !outputExt) {
-        throw new HttpError(400, 'Invalid format information: type and target are required.');
-      }
-      if (!Object.prototype.hasOwnProperty.call(supportedFormats, conversionType)) {
-        throw new HttpError(400, `Unsupported conversion type: ${conversionType}.`);
-      }
-      if (!supportedFormats[conversionType].includes(outputExt)) {
-        throw new HttpError(
-          400,
-          `Unsupported output format: ${outputExt} for type ${conversionType}. Supported formats: ${supportedFormats[conversionType].join(', ')}`
-        );
-      }
-      if (!allFormats.includes(inputExt)) {
-        throw new HttpError(400, `Unsupported input format: ${inputExt}.`);
-      }
-
-      const inputPath = path.resolve(file.path);
-      await verifyNoDisguisedExecutable(inputPath, inputExt);
-      const safeDisplayBase = sanitizeBaseName(file.originalname);
-      let internalFilename = `${safeDisplayBase}_${crypto.randomUUID().slice(0, 8)}.${outputExt}`;
-      let outputPath = path.resolve(convertedDir, internalFilename);
-      if (!isPathInsideDir(outputPath, convertedDir)) {
-        throw new HttpError(400, 'Invalid output path.');
-      }
-
-      let displayOutputName = `${safeDisplayBase}.${outputExt}`;
-      let pages = 1;
-
       try {
-        await runConversion(
-          async () => {
-            switch (conversionType) {
-              case 'image':
-                await convertImage(inputPath, outputPath, outputExt, file.originalname);
-                break;
-              case 'compressor': {
-                const quality = typeof formatInfo.quality === 'number' ? formatInfo.quality : 80;
-                await convertCompressor(inputPath, outputPath, outputExt, quality, file.originalname);
-                break;
-              }
-              case 'pdfs':
-                pages = (await convertPdf(inputPath, outputPath, outputExt, file.originalname)) || 1;
-                break;
-              case 'audio':
-              case 'video':
-                await convertMedia(inputPath, outputPath, outputExt);
-                break;
-              case 'document':
-                await convertDocument(inputPath, outputPath, outputExt, file.originalname);
-                break;
-              case 'ebook':
-                await convertDocument(inputPath, outputPath, outputExt, file.originalname);
-                break;
-              case 'archive':
-                await convertArchive(inputPath, outputPath, outputExt, file.originalname, uploadsDir);
-                break;
-              default:
-                throw new HttpError(400, `Unsupported conversion type: ${conversionType}.`);
-            }
-          },
-          { clientSignal: client.signal, timeoutMs: conversionTimeout }
-        );
-        if (pages > 1) {
-          internalFilename = `${path.parse(internalFilename).name}.zip`;
-          displayOutputName = `${safeDisplayBase}_${outputExt}.zip`;
-          const zipPath = path.join(convertedDir, internalFilename);
-          await fsPromises.rename(outputPath, zipPath);
-          outputPath = zipPath;
-        }
+        const { outputPath, result } = await convertUpload(files[i], formats[i] || {}, client.signal);
+        createdOutputs.push(outputPath);
+        outputFiles.push(result);
       } catch (err) {
-        await cleanupFiles([outputPath]);
-        throw err;
+        if (client.signal.aborted) throw err;
+        if (!(err instanceof HttpError)) console.error('Conversion failed:', err.message);
+        firstError ??= err;
+        // Results stay in the order of the uploads, so a failed file keeps its place
+        const originalName = path.basename(files[i].originalname);
+        outputFiles.push({
+          name: originalName,
+          originalName,
+          error: err instanceof HttpError ? err.message : 'This file could not be converted.',
+        });
       }
-
-      createdOutputs.push(outputPath);
-      outputFiles.push({
-        name: displayOutputName,
-        path: `/converted/${internalFilename}`,
-        originalName: path.basename(file.originalname),
-        // More than 1 means the result is a ZIP with one image per page
-        pages,
-      });
     }
 
+    if (createdOutputs.length === 0) {
+      if (files.length === 1 || !(firstError instanceof HttpError)) throw firstError;
+      res.status(firstError.status).json({ error: firstError.message, files: outputFiles });
+      return;
+    }
     res.json({ files: outputFiles });
   } catch (error) {
     if (createdOutputs.length > 0) {
